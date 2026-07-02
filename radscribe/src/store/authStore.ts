@@ -4,9 +4,8 @@ import {
   setTokens,
   clearTokens,
   getAccessToken,
-  backendReachable,
+  getRefreshToken,
   setAuthFailureHandler,
-  ApiError,
   NetworkError,
 } from "@/lib/api/client";
 import type { User } from "@/types";
@@ -16,20 +15,38 @@ type Status = "loading" | "unauthenticated" | "authenticated";
 interface AuthState {
   status: Status;
   user: User | null;
-  offline: boolean; // backend unreachable → running in local demo mode
+  offline: boolean; // backend currently unreachable (session continues locally)
   login: (email: string, password: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   hydrate: () => Promise<void>;
 }
 
-const DEMO_USER: User = {
-  id: "local-admin",
-  email: "admin@radscribe.local",
-  name: "Dr. Admin",
-  role: "ADMIN",
-};
+// Cached snapshot of the signed-in user so an existing session survives a
+// backend blip across reloads (editing keeps working; AI features error).
+const USER_CACHE = "rs_user";
 
-const LOCAL_FLAG = "rs_local_session";
+function cacheUser(user: User | null) {
+  if (typeof window === "undefined") return;
+  if (user) window.localStorage.setItem(USER_CACHE, JSON.stringify(user));
+  else window.localStorage.removeItem(USER_CACHE);
+}
+
+function cachedUser(): User | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(USER_CACHE);
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
+interface TokenUserResponse {
+  accessToken: string;
+  refreshToken: string;
+  user: User;
+}
 
 export const useAuthStore = create<AuthState>((set) => ({
   status: "loading",
@@ -37,81 +54,73 @@ export const useAuthStore = create<AuthState>((set) => ({
   offline: false,
 
   login: async (email, password) => {
-    try {
-      const data = await apiFetch<{
-        accessToken: string;
-        refreshToken: string;
-        user: User;
-      }>("/auth/login", { method: "POST", auth: false, body: { email, password } });
-      setTokens(data.accessToken, data.refreshToken);
-      set({ status: "authenticated", user: data.user, offline: false });
-    } catch (err) {
-      // Backend offline → allow a local demo session so the app is usable
-      // standalone (§13 resilience). Real credentials still validated locally.
-      if (err instanceof NetworkError) {
-        if (
-          email.trim().toLowerCase() === DEMO_USER.email &&
-          password === "Admin123!"
-        ) {
-          window.localStorage.setItem(LOCAL_FLAG, "1");
-          set({ status: "authenticated", user: DEMO_USER, offline: true });
-          return;
-        }
-        throw new ApiError(
-          "Backend offline — sign in with admin@radscribe.local / Admin123! to use local mode",
-          0
-        );
-      }
-      throw err;
-    }
+    // No offline/demo login: production auth requires the backend.
+    const data = await apiFetch<TokenUserResponse>("/auth/login", {
+      method: "POST",
+      auth: false,
+      body: { email, password },
+    });
+    setTokens(data.accessToken, data.refreshToken);
+    cacheUser(data.user);
+    set({ status: "authenticated", user: data.user, offline: false });
   },
 
-  logout: () => {
+  logout: async () => {
+    const refreshToken = getRefreshToken();
+    // revoke server-side; best-effort (still log out locally if unreachable)
+    if (refreshToken) {
+      try {
+        await apiFetch("/auth/logout", { method: "POST", auth: false, body: { refreshToken } });
+      } catch {
+        /* ignore */
+      }
+    }
     clearTokens();
-    window.localStorage.removeItem(LOCAL_FLAG);
+    cacheUser(null);
     set({ status: "unauthenticated", user: null, offline: false });
+  },
+
+  changePassword: async (currentPassword, newPassword) => {
+    const data = await apiFetch<TokenUserResponse>("/auth/change-password", {
+      method: "POST",
+      body: { currentPassword, newPassword },
+    });
+    // server revoked all sessions and issued a fresh pair for this device
+    setTokens(data.accessToken, data.refreshToken);
+    cacheUser(data.user);
+    set({ user: data.user });
   },
 
   hydrate: async () => {
     // Drop a stale session and bounce to login if a request ever 401s with no
-    // way to recover (e.g. a local demo session lingering after the backend
-    // came back online) — this is what caused "transcription failed: unauthorized".
+    // way to recover.
     setAuthFailureHandler(() => {
       clearTokens();
-      window.localStorage.removeItem(LOCAL_FLAG);
+      cacheUser(null);
       set({ status: "unauthenticated", user: null, offline: false });
     });
 
     const token = getAccessToken();
-    const localFlag =
-      typeof window !== "undefined" && window.localStorage.getItem(LOCAL_FLAG);
-
     if (!token) {
-      if (localFlag) {
-        // A local demo session is only valid while the backend is offline.
-        // If it's reachable now, force a real login so requests carry a token.
-        const up = await backendReachable();
-        if (up) {
-          window.localStorage.removeItem(LOCAL_FLAG);
-          set({ status: "unauthenticated", user: null, offline: false });
-          return;
-        }
-        set({ status: "authenticated", user: DEMO_USER, offline: true });
-        return;
-      }
       set({ status: "unauthenticated", user: null });
       return;
     }
     try {
       const user = await apiFetch<User>("/auth/me");
+      cacheUser(user);
       set({ status: "authenticated", user, offline: false });
     } catch (err) {
-      if (err instanceof NetworkError && localFlag) {
-        set({ status: "authenticated", user: DEMO_USER, offline: true });
-        return;
+      if (err instanceof NetworkError) {
+        // Backend unreachable but we hold tokens — keep the session alive
+        // locally so editing continues; AI/sync will error until it's back.
+        const user = cachedUser();
+        if (user) {
+          set({ status: "authenticated", user, offline: true });
+          return;
+        }
       }
       clearTokens();
-      window.localStorage.removeItem(LOCAL_FLAG);
+      cacheUser(null);
       set({ status: "unauthenticated", user: null });
     }
   },

@@ -1,5 +1,5 @@
 import { apiFetch } from "@/lib/api/client";
-import type { TemplateSection, TemplateFindingSeed, ListStyle } from "@/types";
+import type { Template, TemplateSection, TemplateFindingSeed, ListStyle } from "@/types";
 
 export interface RawAiFinding {
   region: string;
@@ -19,7 +19,39 @@ export interface RawAiSection {
   findings?: RawAiFinding[];
 }
 
+// The wire shape the backend accepts for create/update (section model without
+// client-only fields). Section ids are assigned server-side.
+function toWire(t: Template) {
+  return {
+    name: t.name,
+    modality: t.modality,
+    bodyPart: t.bodyPart,
+    sections: t.sections.map((s) => ({
+      name: s.name,
+      kind: s.kind,
+      grouped: !!s.grouped,
+      defaultProse: s.defaultProse,
+      normalImpression: s.normalImpression,
+      isConclusion: s.isConclusion,
+      bulletStyle: s.bulletStyle,
+      findings: s.findings?.map((f) => ({
+        region: f.region,
+        normalText: f.normalText,
+        subpoints: f.subpoints,
+        children: f.children,
+      })),
+    })),
+  };
+}
+
 export const templatesApi = {
+  list: () => apiFetch<Template[]>("/templates"),
+  create: (t: Template) =>
+    apiFetch<Template>("/templates", { method: "POST", body: toWire(t) }),
+  update: (id: string, t: Template) =>
+    apiFetch<Template>(`/templates/${id}`, { method: "PUT", body: toWire(t) }),
+  remove: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/templates/${id}`, { method: "DELETE" }),
   extract: (fileBase64: string, filename?: string) =>
     apiFetch<{ text: string }>("/templates/extract", {
       method: "POST",

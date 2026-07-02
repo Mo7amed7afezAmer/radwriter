@@ -40,6 +40,8 @@ export interface Template {
   bodyPart: string;
   sections: TemplateSection[]; // ORDER = display order; any count ≥ 1
   updatedAt?: string;
+  slug?: string; // stable seed identifier for global starter templates
+  global?: boolean; // true = shared starter template (admin-managed)
 }
 
 // ---- Live report model (§11) -------------------------------
@@ -118,6 +120,7 @@ export interface User {
   email: string;
   name?: string;
   role?: string;
+  mustChangePassword?: boolean; // forced password rotation on first login
 }
 
 export type PatientSource = "integration" | "local";
