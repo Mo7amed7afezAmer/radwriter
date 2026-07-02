@@ -16,6 +16,13 @@ import { templatesApi } from "@/services/templates.api";
 import { usersApi } from "@/services/users.api";
 import { useAuthStore } from "@/store/authStore";
 
+// localStorage keys are per-user so an account switch on a shared workstation
+// never leaks one radiologist's data into another's session.
+function userKey(base: string): string {
+  const email = useAuthStore.getState().user?.email || "anon";
+  return `${base}:${email}`;
+}
+
 const SETTINGS_KEY = "radscribe-settings";
 const TEMPLATE_CACHE_KEY = "radscribe-templates-cache";
 
@@ -26,7 +33,7 @@ const serverIds = new Set<string>();
 function loadTemplateCache(): Template[] | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(TEMPLATE_CACHE_KEY);
+    const raw = window.localStorage.getItem(userKey(TEMPLATE_CACHE_KEY));
     return raw ? (JSON.parse(raw) as Template[]) : null;
   } catch {
     return null;
@@ -36,7 +43,7 @@ function loadTemplateCache(): Template[] | null {
 function saveTemplateCache(templates: Template[]) {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(TEMPLATE_CACHE_KEY, JSON.stringify(templates));
+    window.localStorage.setItem(userKey(TEMPLATE_CACHE_KEY), JSON.stringify(templates));
   } catch {
     /* quota — cache is best-effort */
   }
@@ -62,7 +69,10 @@ const DEFAULT_SETTINGS: ReportSettings = {
 function loadSettings(): ReportSettings {
   if (typeof window === "undefined") return DEFAULT_SETTINGS;
   try {
-    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    // fall back to the legacy shared key so existing installs keep their settings
+    const raw =
+      window.localStorage.getItem(userKey(SETTINGS_KEY)) ||
+      window.localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const merged = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
     // migrate the removed "academic" structuring mode → concise
@@ -77,7 +87,7 @@ function loadSettings(): ReportSettings {
 
 function saveSettings(s: ReportSettings) {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  window.localStorage.setItem(userKey(SETTINGS_KEY), JSON.stringify(s));
 }
 
 // Debounced per-user settings sync (cross-device); offline failures are silent.
