@@ -27,6 +27,7 @@ export interface BackendItem {
   abnormal: boolean;
   score?: string;
   images?: { id: string; src: string }[];
+  subpoints?: { id: string; text: string }[];
   orderIndex: number;
 }
 

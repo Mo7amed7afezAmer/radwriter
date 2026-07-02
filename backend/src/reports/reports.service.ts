@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
+import { AuditService } from "../common/audit.service";
 import {
   CreateReportDto,
   UpdateReportDto,
@@ -9,7 +10,7 @@ import {
 
 @Injectable()
 export class ReportsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService) {}
 
   async create(ownerId: string, dto: CreateReportDto) {
     const report = await this.prisma.report.create({
@@ -91,6 +92,7 @@ export class ReportsService {
       }),
       this.prisma.report.update({ where: { id }, data: { status: "FINAL" } }),
     ]);
+    this.audit.log(ownerId, "sign", "report", { reportId: id });
     return { ok: true };
   }
 

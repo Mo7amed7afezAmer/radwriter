@@ -31,6 +31,8 @@ function buildItems(sections: ReportSection[]): BackendItem[] {
   for (const s of sections) {
     if (s.kind !== "findings" || !s.findings) continue;
     for (const f of s.findings) {
+      // subpoints belong to the finding — attach them to its first bullet
+      let first = true;
       for (const it of f.items) {
         items.push({
           sectionId: s.id,
@@ -40,8 +42,13 @@ function buildItems(sections: ReportSection[]): BackendItem[] {
           abnormal: f.abnormal,
           score: it.score || f.score,
           images: f.images,
+          subpoints:
+            first && f.subpoints?.length
+              ? f.subpoints.map((sp) => ({ id: sp.id, text: sp.text }))
+              : undefined,
           orderIndex: order++,
         });
+        first = false;
       }
     }
   }

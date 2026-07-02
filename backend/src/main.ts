@@ -35,7 +35,7 @@ async function bootstrap() {
   });
 
   app.useGlobalPipes(
-    new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: false })
+    new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true })
   );
 
   // API docs are a dev/staging tool — never exposed in production.

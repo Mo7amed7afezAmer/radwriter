@@ -1,5 +1,32 @@
 # Security notes & accepted advisories
 
+## Posture summary (production stack, `deploy/`)
+
+- Single origin behind Caddy (TLS + HSTS + nosniff/frame/referrer headers);
+  MySQL on an internal-only docker network, no published ports; Swagger off in
+  production; request bodies never logged (PHI); pino JSON logs with request ids.
+- Auth: bcrypt(12), 15m access + rotating hashed refresh tokens, server-side
+  revocation on logout/password change/deactivation/admin reset, login throttle
+  10/min, forced password rotation for new/reset accounts, RBAC guard
+  (`manage:users` admin-only), per-user data scoping in every service.
+- Validation: global whitelist + `forbidNonWhitelisted`; `.docx` extract capped
+  at 15 MB and magic-byte checked; AI routes body-limited (50 MB) and throttled
+  30/min; everything else 1 MB.
+- Integration credentials encrypted at rest with AES-256-GCM
+  (`CREDENTIALS_KEY`), never returned in plaintext (masked placeholders).
+- Audit log rows: login/logout/password change, user CRUD, template CRUD,
+  integration CRUD, report sign.
+
+## Known limitations (documented, not yet mitigated)
+
+- **CSP**: no Content-Security-Policy header — Next.js inline runtime scripts
+  need nonce plumbing; revisit with `next.config` CSP support.
+- **Tokens in localStorage**: standard SPA trade-off; XSS in the app would
+  expose tokens. Mitigated by short access TTL + rotation + revocation.
+- **Gemini / PHI**: dictation audio and report text transit Google's
+  Generative Language API. A BAA with Google (or a Vertex AI deployment) is the
+  operator's responsibility before storing real PHI.
+
 ## Accepted (documented) advisories
 
 ### postcss < 8.5.10 via `next@16.2.x` (GHSA-qx2v-qp2m-jg93, moderate)

@@ -85,6 +85,15 @@ export class TemplatesService {
   async extract(fileBase64: string): Promise<{ text: string }> {
     try {
       const buffer = Buffer.from(fileBase64, "base64");
+      // sanity limits: a report template docx is small; reject anything huge
+      // and anything that isn't a zip container (docx magic = PK)
+      if (buffer.length > 15 * 1024 * 1024) {
+        this.logger.warn(`docx extract rejected: ${buffer.length} bytes`);
+        return { text: "" };
+      }
+      if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+        return { text: "" };
+      }
       const result = await mammoth.extractRawText({ buffer });
       return { text: result.value || "" };
     } catch (err) {
