@@ -42,7 +42,7 @@ export class PermissionsGuard implements CanActivate {
   }
 }
 
-function hasPermission(perms: string[], required: string[] | string): boolean {
+export function hasPermission(perms: string[], required: string[] | string): boolean {
   const req = String(required);
   const [reqAction, reqResource] = req.split(":");
   return perms.some((p) => {

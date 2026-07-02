@@ -1,12 +1,86 @@
-import { Injectable, Logger } from "@nestjs/common";
+import {
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from "@nestjs/common";
 import * as mammoth from "mammoth";
 import { PrismaService } from "../prisma/prisma.service";
 import { GeminiService, RawTemplateSection } from "../ai/gemini.service";
+import { AuditService } from "../common/audit.service";
+import { hasPermission } from "../common/guards";
+import { JwtUser } from "../common/decorators";
+import { SaveTemplateDto, TemplateSectionInput } from "./dto";
+
+// Map a DB template (+sections +findings) to the frontend's Template shape.
+function toClient(t: any) {
+  return {
+    id: t.id,
+    slug: t.slug ?? undefined,
+    name: t.name,
+    modality: t.modality,
+    bodyPart: t.bodyPart,
+    global: !t.ownerId,
+    updatedAt: t.updatedAt,
+    sections: (t.sections ?? []).map((s: any) => ({
+      id: s.id,
+      name: s.name,
+      kind: s.kind === "FINDINGS" ? "findings" : "prose",
+      grouped: s.grouped,
+      defaultProse: s.defaultProse ?? undefined,
+      normalImpression: s.normalImpression ?? undefined,
+      isConclusion: s.isConclusion || undefined,
+      bulletStyle: s.bulletStyle ?? undefined,
+      findings:
+        s.kind === "FINDINGS"
+          ? (s.findings ?? []).map((f: any) => ({
+              region: f.region,
+              normalText: f.normalText,
+              subpoints: (f.subpoints as string[] | null) ?? undefined,
+              children: (f.children as unknown[] | null) ?? undefined,
+            }))
+          : undefined,
+    })),
+  };
+}
+
+function sectionCreateData(sections: TemplateSectionInput[]) {
+  return sections.map((s, i) => ({
+    name: s.name,
+    kind: s.kind === "findings" ? ("FINDINGS" as const) : ("PROSE" as const),
+    grouped: !!s.grouped,
+    orderIndex: i,
+    defaultProse: s.defaultProse ?? null,
+    normalImpression: s.normalImpression ?? null,
+    isConclusion: !!s.isConclusion,
+    bulletStyle: s.bulletStyle ?? null,
+    findings: {
+      create: (s.findings || []).map((f, fi) => ({
+        region: f.region ?? "",
+        normalText: f.normalText ?? "",
+        subpoints: f.subpoints && f.subpoints.length ? (f.subpoints as any) : undefined,
+        children: f.children && f.children.length ? (f.children as any) : undefined,
+        orderIndex: fi,
+      })),
+    },
+  }));
+}
+
+const INCLUDE_SECTIONS = {
+  sections: {
+    include: { findings: { orderBy: { orderIndex: "asc" as const } } },
+    orderBy: { orderIndex: "asc" as const },
+  },
+};
 
 @Injectable()
 export class TemplatesService {
   private readonly logger = new Logger(TemplatesService.name);
-  constructor(private prisma: PrismaService, private gemini: GeminiService) {}
+  constructor(
+    private prisma: PrismaService,
+    private gemini: GeminiService,
+    private audit: AuditService
+  ) {}
 
   async extract(fileBase64: string): Promise<{ text: string }> {
     try {
@@ -32,43 +106,76 @@ export class TemplatesService {
     }
   }
 
-  async list() {
-    return this.prisma.template.findMany({
-      include: { sections: { include: { findings: true }, orderBy: { orderIndex: "asc" } } },
-      orderBy: { updatedAt: "desc" },
+  // Global starter templates (ownerId null) + the caller's own templates.
+  async list(user: JwtUser) {
+    const rows = await this.prisma.template.findMany({
+      where: { OR: [{ ownerId: null }, { ownerId: user.id }] },
+      include: INCLUDE_SECTIONS,
+      orderBy: [{ ownerId: "asc" }, { updatedAt: "desc" }],
     });
+    return rows.map(toClient);
   }
 
-  // Persist a parsed template + its dynamic sections (§14).
-  async save(ownerId: string, body: any) {
-    const { name, modality, bodyPart, sections = [] } = body || {};
+  async get(id: string, user: JwtUser) {
+    const t = await this.findVisible(id, user);
+    return toClient(t);
+  }
+
+  async create(user: JwtUser, dto: SaveTemplateDto) {
     const template = await this.prisma.template.create({
       data: {
-        name,
-        modality,
-        bodyPart,
-        ownerId,
-        sections: {
-          create: sections.map((s: any, i: number) => ({
-            name: s.name,
-            kind: s.kind === "findings" ? "FINDINGS" : "PROSE",
-            grouped: !!s.grouped,
-            orderIndex: i,
-            defaultProse: s.defaultProse ?? null,
-            normalImpression: s.normalImpression ?? null,
-            isConclusion: !!s.isConclusion,
-            findings: {
-              create: (s.findings || []).map((f: any, fi: number) => ({
-                region: f.region ?? "",
-                normalText: f.normalText ?? "",
-                orderIndex: fi,
-              })),
-            },
-          })),
-        },
+        name: dto.name,
+        modality: dto.modality,
+        bodyPart: dto.bodyPart,
+        ownerId: user.id,
+        sections: { create: sectionCreateData(dto.sections) },
       },
-      include: { sections: { include: { findings: true } } },
+      include: INCLUDE_SECTIONS,
     });
-    return template;
+    this.audit.log(user.id, "create", "template", { templateId: template.id, name: dto.name });
+    return toClient(template);
+  }
+
+  // Wholesale section replacement — matches the template editor's save flow.
+  async update(id: string, user: JwtUser, dto: SaveTemplateDto) {
+    await this.assertEditable(id, user);
+    const [, template] = await this.prisma.$transaction([
+      this.prisma.templateSection.deleteMany({ where: { templateId: id } }),
+      this.prisma.template.update({
+        where: { id },
+        data: {
+          name: dto.name,
+          modality: dto.modality,
+          bodyPart: dto.bodyPart,
+          sections: { create: sectionCreateData(dto.sections) },
+        },
+        include: INCLUDE_SECTIONS,
+      }),
+    ]);
+    this.audit.log(user.id, "update", "template", { templateId: id, name: dto.name });
+    return toClient(template);
+  }
+
+  async remove(id: string, user: JwtUser) {
+    await this.assertEditable(id, user);
+    await this.prisma.template.delete({ where: { id } });
+    this.audit.log(user.id, "delete", "template", { templateId: id });
+    return { ok: true };
+  }
+
+  private async findVisible(id: string, user: JwtUser) {
+    const t = await this.prisma.template.findUnique({ where: { id }, include: INCLUDE_SECTIONS });
+    if (!t || (t.ownerId && t.ownerId !== user.id && !hasPermission(user.permissions, "manage:templates")))
+      throw new NotFoundException("Template not found");
+    return t;
+  }
+
+  private async assertEditable(id: string, user: JwtUser) {
+    const t = await this.prisma.template.findUnique({ where: { id } });
+    if (!t) throw new NotFoundException("Template not found");
+    const admin = hasPermission(user.permissions, "manage:templates");
+    // global templates are admin-managed; personal templates only by their owner
+    if (t.ownerId ? t.ownerId !== user.id && !admin : !admin)
+      throw new ForbiddenException("You cannot modify this template");
   }
 }
