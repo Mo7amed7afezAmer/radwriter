@@ -1,7 +1,8 @@
 import { Body, Controller, Get, Post } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
+import { Throttle } from "@nestjs/throttler";
 import { AuthService } from "./auth.service";
-import { LoginDto, RefreshDto } from "./dto";
+import { ChangePasswordDto, LoginDto, LogoutDto, RefreshDto } from "./dto";
 import { Public, CurrentUser, JwtUser } from "../common/decorators";
 
 @ApiTags("auth")
@@ -10,15 +11,29 @@ export class AuthController {
   constructor(private auth: AuthService) {}
 
   @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } }) // brute-force guard
   @Post("login")
   login(@Body() dto: LoginDto) {
     return this.auth.login(dto.email, dto.password);
   }
 
   @Public()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Post("refresh")
   refresh(@Body() dto: RefreshDto) {
     return this.auth.refresh(dto.refreshToken);
+  }
+
+  @Public()
+  @Post("logout")
+  logout(@Body() dto: LogoutDto) {
+    return this.auth.logout(dto.refreshToken);
+  }
+
+  @ApiBearerAuth()
+  @Post("change-password")
+  changePassword(@CurrentUser() user: JwtUser, @Body() dto: ChangePasswordDto) {
+    return this.auth.changePassword(user.id, dto.currentPassword, dto.newPassword);
   }
 
   @ApiBearerAuth()

@@ -42,6 +42,7 @@ enum AiTaskType {
   IMPRESSION
   STRUCTURE
   TRANSCRIBE
+  ANALYZE_TEMPLATE
 }
 
 enum AiStatus {
@@ -83,12 +84,15 @@ enum PatientSource {
 
 // ---------------- AuthZ ----------------
 model User {
-  id           String   @id @default(uuid())
-  email        String   @unique
-  name         String?
-  passwordHash String
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                 String   @id @default(uuid())
+  email              String   @unique
+  name               String?
+  passwordHash       String
+  active             Boolean  @default(true)
+  mustChangePassword Boolean  @default(false)
+  settings           Json? // per-user report settings + workflow, mirrored by the frontend
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   roles         UserRole[]
   refreshTokens RefreshToken[]
@@ -97,6 +101,7 @@ model User {
   dictations    DictationSession[]
   auditLogs     AuditLog[]
   notifications Notification[]
+  reportEvents  ReportEvent[]
 }
 
 model Role {
@@ -171,6 +176,7 @@ model TemplateSection {
   defaultProse     String?           @db.Text // no literal default (MySQL rule)
   normalImpression String?           @db.Text
   isConclusion     Boolean           @default(false)
+  bulletStyle      String? // per-section list marker override (ListStyle id)
   template         Template          @relation(fields: [templateId], references: [id], onDelete: Cascade)
   findings         TemplateFinding[]
 
@@ -182,6 +188,8 @@ model TemplateFinding {
   sectionId  String
   region     String // empty string = headingless / flat
   normalText String          @db.Text
+  subpoints  Json? // ["LV size:", "EF:", ...] parameter sub-bullets
+  children   Json? // nested finding rows from AI template analysis (builder-only)
   orderIndex Int             @default(0)
   section    TemplateSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
 
@@ -234,6 +242,7 @@ model ReportItem {
   abnormal      Boolean @default(false)
   score         String? // nullable
   images        Json? // [{id, src}]
+  subpoints     Json? // [{id, text}] parameter sub-bullets
   orderIndex    Int     @default(0)
   report        Report  @relation(fields: [reportId], references: [id], onDelete: Cascade)
 
@@ -265,6 +274,7 @@ model DictationSession {
 
 model AiUsage {
   id           String     @id @default(uuid())
+  userId       String?
   task         AiTaskType
   model        String
   status       AiStatus
@@ -272,6 +282,20 @@ model AiUsage {
   outputTokens Int        @default(0)
   latencyMs    Int        @default(0)
   createdAt    DateTime   @default(now())
+
+  @@index([userId])
+}
+
+// Finish-action events (Copy / Extract / Send) powering the Analytics page.
+model ReportEvent {
+  id        String   @id @default(uuid())
+  userId    String
+  action    String // "copy" | "extract" | "send"
+  title     String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
 
 // ---------------- Files / Audit / Notifications ----------------
@@ -308,6 +332,7 @@ model Notification {
 // ---------------- Integrations ----------------
 model Integration {
   id             String            @id @default(uuid())
+  ownerId        String?
   type           IntegrationType
   name           String
   status         IntegrationStatus @default(DISCONNECTED)

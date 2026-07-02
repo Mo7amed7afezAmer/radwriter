@@ -122,35 +122,51 @@ const TEMPLATES: SeedTemplate[] = [
   },
 ];
 
-async function seedAdmin() {
-  const permission = await prisma.permission.upsert({
+async function seedRolesAndAdmin() {
+  const manageAll = await prisma.permission.upsert({
     where: { action_resource: { action: "manage", resource: "*" } },
     update: {},
     create: { action: "manage", resource: "*" },
   });
-  const role = await prisma.role.upsert({
+  const adminRole = await prisma.role.upsert({
     where: { name: "ADMIN" },
     update: {},
     create: { name: "ADMIN", description: "Full access" },
   });
   await prisma.rolePermission.upsert({
-    where: { roleId_permissionId: { roleId: role.id, permissionId: permission.id } },
+    where: { roleId_permissionId: { roleId: adminRole.id, permissionId: manageAll.id } },
     update: {},
-    create: { roleId: role.id, permissionId: permission.id },
+    create: { roleId: adminRole.id, permissionId: manageAll.id },
   });
 
-  const passwordHash = await bcrypt.hash("Admin123!", 10);
-  const user = await prisma.user.upsert({
-    where: { email: "admin@radscribe.local" },
+  // Radiologists get regular app access (services scope data by user id);
+  // they do NOT get manage:users.
+  await prisma.role.upsert({
+    where: { name: "RADIOLOGIST" },
     update: {},
-    create: { email: "admin@radscribe.local", name: "Dr. Admin", passwordHash },
+    create: { name: "RADIOLOGIST", description: "Reporting radiologist" },
+  });
+
+  const adminEmail = process.env.ADMIN_EMAIL || "admin@radscribe.local";
+  const adminPassword = process.env.ADMIN_PASSWORD || "Admin123!";
+  const passwordHash = await bcrypt.hash(adminPassword, 12);
+  const user = await prisma.user.upsert({
+    where: { email: adminEmail },
+    update: {},
+    create: {
+      email: adminEmail,
+      name: "Dr. Admin",
+      passwordHash,
+      // force a rotation when the operator didn't set an explicit password
+      mustChangePassword: !process.env.ADMIN_PASSWORD,
+    },
   });
   await prisma.userRole.upsert({
-    where: { userId_roleId: { userId: user.id, roleId: role.id } },
+    where: { userId_roleId: { userId: user.id, roleId: adminRole.id } },
     update: {},
-    create: { userId: user.id, roleId: role.id },
+    create: { userId: user.id, roleId: adminRole.id },
   });
-  console.log("Seeded admin: admin@radscribe.local / Admin123!");
+  console.log(`Seeded admin: ${adminEmail}${process.env.ADMIN_PASSWORD ? "" : " (default password — must change on first login)"}`);
 }
 
 async function seedTemplates() {
@@ -190,7 +206,7 @@ async function seedTemplates() {
 }
 
 async function main() {
-  await seedAdmin();
+  await seedRolesAndAdmin();
   await seedTemplates();
 }
 
