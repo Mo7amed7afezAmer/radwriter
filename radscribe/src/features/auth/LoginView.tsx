@@ -5,10 +5,14 @@ import { AudioLines, ShieldCheck } from "lucide-react";
 import { useAuthStore } from "@/store/authStore";
 import { ApiError } from "@/lib/api/client";
 
+// Convenience prefill for local development only — production builds show
+// empty fields.
+const DEV = process.env.NODE_ENV === "development";
+
 export default function LoginView() {
   const login = useAuthStore((s) => s.login);
-  const [email, setEmail] = useState("admin@radscribe.local");
-  const [password, setPassword] = useState("Admin123!");
+  const [email, setEmail] = useState(DEV ? "admin@radscribe.local" : "");
+  const [password, setPassword] = useState(DEV ? "Admin123!" : "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 

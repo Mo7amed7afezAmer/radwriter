@@ -12,8 +12,39 @@ import type {
 } from "@/types";
 import { SEED_TEMPLATES } from "@/data/templates";
 import { uid, slug, escapeHtml, htmlToText } from "@/lib/utils";
+import { templatesApi } from "@/services/templates.api";
+import { usersApi } from "@/services/users.api";
+import { useAuthStore } from "@/store/authStore";
 
 const SETTINGS_KEY = "radscribe-settings";
+const TEMPLATE_CACHE_KEY = "radscribe-templates-cache";
+
+// Ids of templates that exist on the backend (from the last successful
+// hydrate/save) — decides between POST (new) and PUT (update) when persisting.
+const serverIds = new Set<string>();
+
+function loadTemplateCache(): Template[] | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(TEMPLATE_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as Template[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveTemplateCache(templates: Template[]) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(TEMPLATE_CACHE_KEY, JSON.stringify(templates));
+  } catch {
+    /* quota — cache is best-effort */
+  }
+}
+
+function isAdmin(): boolean {
+  return useAuthStore.getState().user?.role === "ADMIN";
+}
 
 const DEFAULT_SETTINGS: ReportSettings = {
   fontFamily: "Georgia",
@@ -47,6 +78,15 @@ function loadSettings(): ReportSettings {
 function saveSettings(s: ReportSettings) {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+}
+
+// Debounced per-user settings sync (cross-device); offline failures are silent.
+let settingsPushTimer: ReturnType<typeof setTimeout> | null = null;
+function pushSettingsToServer(s: ReportSettings) {
+  if (settingsPushTimer) clearTimeout(settingsPushTimer);
+  settingsPushTimer = setTimeout(() => {
+    usersApi.saveSettings(s as unknown as Record<string, unknown>).catch(() => {});
+  }, 800);
 }
 
 // ---- Build a live report section list from a template (§11 loadTemplate) ----
@@ -242,11 +282,13 @@ interface ReportState {
   patchSettings: (p: Partial<ReportSettings>) => void;
   toggleStructured: () => void;
 
-  // template CRUD (§11)
-  addTemplate: (t: Template) => void;
-  duplicateTemplate: (id: string) => void;
-  removeTemplate: (id: string) => void;
-  importTemplate: (t: Template) => void;
+  // template CRUD (§11) — persisted to the backend; local state is optimistic
+  // and survives offline (backend cache + seeds as fallback).
+  addTemplate: (t: Template) => Promise<void>;
+  duplicateTemplate: (id: string) => Promise<void>;
+  removeTemplate: (id: string) => Promise<void>;
+  importTemplate: (t: Template) => Promise<void>;
+  hydrateTemplates: () => Promise<void>;
   hydrateSettings: () => void;
 }
 
@@ -297,6 +339,54 @@ export const useReportStore = create<ReportState>((set, get) => {
     hydrateSettings: () => {
       const s = loadSettings();
       set({ settings: s, mode: s.defaultMode });
+      // then overlay the server copy (cross-device) — best-effort
+      usersApi
+        .getSettings()
+        .then(({ settings }) => {
+          if (!settings) return;
+          const merged = { ...get().settings, ...(settings as Partial<ReportSettings>) };
+          if (merged.defaultMode !== "verbatim" && merged.defaultMode !== "concise") {
+            merged.defaultMode = "concise";
+          }
+          saveSettings(merged);
+          set({ settings: merged, mode: merged.defaultMode });
+        })
+        .catch(() => {});
+    },
+
+    hydrateTemplates: async () => {
+      try {
+        const list = await templatesApi.list();
+        if (!list.length) return; // never blank the UI
+        serverIds.clear();
+        for (const t of list) serverIds.add(t.id);
+        saveTemplateCache(list);
+        set((s) => {
+          // the current selection may be a seed id ("ct-chest") while server
+          // templates use uuids — remap via slug so the open report stays
+          // attached to its template (seeded section ids are identical)
+          const match = list.find(
+            (t) => t.id === s.selectedTemplateId || t.slug === s.selectedTemplateId
+          );
+          if (match) return { templates: list, selectedTemplateId: match.id };
+          // selection no longer exists; keep an in-progress report untouched,
+          // otherwise land on the first template
+          if (s.reportNonce > 0 || s.structured) return { templates: list };
+          const first = list[0];
+          return {
+            templates: list,
+            selectedTemplateId: first.id,
+            sections: buildSections(first),
+          };
+        });
+      } catch {
+        // backend unreachable → last good server copy, else the built-in seeds
+        const cached = loadTemplateCache();
+        if (cached?.length) {
+          for (const t of cached) serverIds.add(t.id);
+          set({ templates: cached });
+        }
+      }
     },
 
     loadTemplate: (id) => {
@@ -628,31 +718,47 @@ export const useReportStore = create<ReportState>((set, get) => {
       set((s) => {
         const next = { ...s.settings, ...p };
         saveSettings(next);
+        pushSettingsToServer(next);
         return { settings: next };
       }),
 
     toggleStructured: () => set((s) => ({ structured: !s.structured })),
 
-    addTemplate: (t) => set((s) => ({ templates: [...s.templates, t] })),
+    addTemplate: async (t) => {
+      set((s) => ({ templates: [...s.templates, t] }));
+      await persistTemplate(t, set, get);
+    },
 
-    duplicateTemplate: (id) =>
-      set((s) => {
-        const src = s.templates.find((t) => t.id === id);
-        if (!src) return {};
-        const copy: Template = {
-          ...src,
-          id: `${src.id}-copy-${uid("t")}`,
-          name: `${src.name} (copy)`,
-          updatedAt: new Date().toISOString(),
-          sections: src.sections.map((sec) => ({ ...sec })),
-        };
-        return { templates: [...s.templates, copy] };
-      }),
+    duplicateTemplate: async (id) => {
+      const src = get().templates.find((t) => t.id === id);
+      if (!src) return;
+      const copy: Template = {
+        ...src,
+        id: `${src.id}-copy-${uid("t")}`,
+        name: `${src.name} (copy)`,
+        updatedAt: new Date().toISOString(),
+        global: false,
+        slug: undefined,
+        sections: src.sections.map((sec) => ({ ...sec })),
+      };
+      set((s) => ({ templates: [...s.templates, copy] }));
+      await persistTemplate(copy, set, get);
+    },
 
-    removeTemplate: (id) =>
-      set((s) => ({ templates: s.templates.filter((t) => t.id !== id) })),
+    removeTemplate: async (id) => {
+      set((s) => ({ templates: s.templates.filter((t) => t.id !== id) }));
+      if (serverIds.has(id)) {
+        try {
+          await templatesApi.remove(id);
+          serverIds.delete(id);
+        } catch {
+          /* offline / forbidden — local removal stands for this session */
+        }
+      }
+      saveTemplateCache(get().templates);
+    },
 
-    importTemplate: (t) =>
+    importTemplate: async (t) => {
       set((s) => {
         const exists = s.templates.some((x) => x.id === t.id);
         const templates = exists
@@ -665,9 +771,40 @@ export const useReportStore = create<ReportState>((set, get) => {
             ? { sections: buildSections(t), selectedTemplateId: t.id }
             : {}),
         };
-      }),
+      });
+      await persistTemplate(t, set, get);
+    },
   };
 });
+
+// Persist a template to the backend and reconcile the local copy with the
+// server's canonical version (uuid ids, server section ids). Offline failures
+// are silent — the local copy keeps working and the cache holds it.
+async function persistTemplate(
+  t: Template,
+  set: (fn: (s: ReportState) => Partial<ReportState>) => void,
+  get: () => ReportState
+) {
+  try {
+    // a global starter template edited by a non-admin becomes a personal copy
+    const asUpdate = serverIds.has(t.id) && (!t.global || isAdmin());
+    const saved = asUpdate
+      ? await templatesApi.update(t.id, t)
+      : await templatesApi.create(t);
+    serverIds.add(saved.id);
+    set((s) => {
+      const templates = s.templates.map((x) => (x.id === t.id ? saved : x));
+      const wasCurrent = s.selectedTemplateId === t.id;
+      return {
+        templates,
+        ...(wasCurrent ? { selectedTemplateId: saved.id } : {}),
+      };
+    });
+  } catch {
+    /* offline or rejected — keep the optimistic local copy */
+  }
+  saveTemplateCache(get().templates);
+}
 
 // Helper used by TemplateUpload to turn parsed sections into a Template
 export function makeTemplate(

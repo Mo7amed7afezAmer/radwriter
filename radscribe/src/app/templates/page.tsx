@@ -1,24 +1,35 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, Pencil, Trash2, Copy, LayoutTemplate } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Plus, Pencil, Trash2, Copy, LayoutTemplate, ArrowRight, Globe } from "lucide-react";
 import PageContainer from "@/components/layout/PageContainer";
 import Header from "@/components/layout/Header";
 import TemplateUpload from "@/components/templates/TemplateUpload";
 import { useReportStore } from "@/store/reportStore";
+import { useAuthStore } from "@/store/authStore";
 import { useUiStore } from "@/store/uiStore";
 import { timeAgo } from "@/lib/utils";
 import type { Template } from "@/types";
 
 export default function TemplatesPage() {
+  const router = useRouter();
   const templates = useReportStore((s) => s.templates);
   const selectedId = useReportStore((s) => s.selectedTemplateId);
   const removeTemplate = useReportStore((s) => s.removeTemplate);
   const duplicateTemplate = useReportStore((s) => s.duplicateTemplate);
+  const loadTemplate = useReportStore((s) => s.loadTemplate);
+  const isAdmin = useAuthStore((s) => s.user?.role === "ADMIN");
   const notify = useUiStore((s) => s.notify);
 
   const [editing, setEditing] = useState<Template | null>(null);
   const [creating, setCreating] = useState(false);
+
+  const onLoad = (t: Template) => {
+    loadTemplate(t.id);
+    notify(`Loaded “${t.name}”`);
+    router.push("/");
+  };
 
   const onDelete = (t: Template) => {
     const loaded = t.id === selectedId;
@@ -26,7 +37,7 @@ export default function TemplatesPage() {
       ? `“${t.name}” is loaded in the active report. Delete anyway?`
       : `Delete “${t.name}”?`;
     if (window.confirm(msg)) {
-      removeTemplate(t.id);
+      void removeTemplate(t.id);
       notify("Template deleted");
     }
   };
@@ -67,6 +78,11 @@ export default function TemplatesPage() {
               >
                 {t.modality}
               </span>
+              {t.global && (
+                <span className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold" style={{ background: "var(--canvas)", color: "var(--text-muted)" }}>
+                  <Globe size={10} /> Starter
+                </span>
+              )}
               {t.id === selectedId && (
                 <span className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold" style={{ background: "var(--canvas)", color: "var(--text-muted)" }}>
                   Loaded
@@ -87,15 +103,20 @@ export default function TemplatesPage() {
             </p>
 
             <div className="mt-3 flex gap-1">
+              <button onClick={() => onLoad(t)} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition hover:bg-[var(--hover)]" style={{ color: "var(--accent)" }}>
+                <ArrowRight size={13} /> Load
+              </button>
               <button onClick={() => setEditing(t)} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] transition hover:bg-[var(--hover)]" style={{ color: "var(--text)" }}>
                 <Pencil size={13} /> Edit
               </button>
-              <button onClick={() => duplicateTemplate(t.id)} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] transition hover:bg-[var(--hover)]" style={{ color: "var(--text)" }}>
+              <button onClick={() => void duplicateTemplate(t.id)} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] transition hover:bg-[var(--hover)]" style={{ color: "var(--text)" }}>
                 <Copy size={13} /> Duplicate
               </button>
-              <button onClick={() => onDelete(t)} className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] transition hover:bg-[var(--hover)]" style={{ color: "var(--abnormal)" }}>
-                <Trash2 size={13} /> Delete
-              </button>
+              {(!t.global || isAdmin) && (
+                <button onClick={() => onDelete(t)} className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] transition hover:bg-[var(--hover)]" style={{ color: "var(--abnormal)" }}>
+                  <Trash2 size={13} /> Delete
+                </button>
+              )}
             </div>
           </div>
         ))}

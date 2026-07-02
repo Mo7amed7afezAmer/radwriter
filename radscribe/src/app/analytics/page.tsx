@@ -17,20 +17,14 @@ const ACTION_META = {
 
 export default function AnalyticsPage() {
   const hydrate = useUsageStore((s) => s.hydrate);
-  const entries = useUsageStore((s) => s.entries);
+  const summary = useUsageStore((s) => s.summary);
   const max = Math.max(...WEEK);
 
   useEffect(() => {
     hydrate();
   }, [hydrate]);
 
-  const total = entries.length;
-  const today = new Date().toDateString();
-  const countToday = entries.filter((e) => new Date(e.at).toDateString() === today).length;
-  const byAction = entries.reduce(
-    (acc, e) => ({ ...acc, [e.action]: (acc[e.action] || 0) + 1 }),
-    {} as Record<string, number>
-  );
+  const { total, today: countToday, byAction, recent: entries } = summary;
 
   // First two cards are REAL user usage; the rest stay illustrative.
   const STATS = [
