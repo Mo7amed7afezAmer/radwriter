@@ -1,0 +1,125 @@
+# RadScribe production stack.
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+#
+# Only Caddy is exposed to the internet (80/443, automatic HTTPS).
+# MySQL lives on an internal network with no published ports.
+# Redis is intentionally absent — the API does not use it yet; add it back
+# alongside queues/websockets if those features land.
+
+name: radscribe-prod
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env.production}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - api
+    networks: [edge]
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: /api
+    restart: unless-stopped
+    networks: [edge]
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  api:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    env_file: .env.production
+    environment:
+      # override anything host-specific here; DB host is the compose service
+      DATABASE_URL: mysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}
+      CORS_ORIGIN: https://${DOMAIN}
+      NODE_ENV: production
+    command: >
+      sh -c "npx prisma migrate deploy &&
+             node dist/prisma/seed.js &&
+             node dist/src/main.js"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks: [edge, internal]
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  mysql:
+    image: mysql:8
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-radscribe}
+      MYSQL_USER: ${MYSQL_USER:-radscribe}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+    # NO published ports — internal network only.
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+
+  # Nightly logical backups with 14-day retention, written to the backups volume.
+  backup:
+    image: mysql:8
+    restart: unless-stopped
+    environment:
+      MYSQL_PWD: ${MYSQL_ROOT_PASSWORD}
+    volumes:
+      - backups:/backups
+    entrypoint:
+      - sh
+      - -c
+      - |
+        while true; do
+          ts=$$(date +%Y%m%d-%H%M%S)
+          if mysqldump -h mysql -u root --single-transaction --routines \
+              ${MYSQL_DATABASE:-radscribe} | gzip > /backups/radscribe-$$ts.sql.gz; then
+            echo "backup ok: radscribe-$$ts.sql.gz"
+          else
+            echo "backup FAILED at $$ts" >&2
+            rm -f /backups/radscribe-$$ts.sql.gz
+          fi
+          find /backups -name '*.sql.gz' -mtime +14 -delete
+          sleep 86400
+        done
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks: [internal]
+
+networks:
+  edge:
+  internal:
+    internal: true
+
+volumes:
+  mysql_data:
+  caddy_data:
+  caddy_config:
+  backups:

@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+# RadScribe frontend — Next.js standalone production image.
+# Build context = repository root (see docker-compose.prod.yml).
+
+FROM node:20-bookworm-slim AS deps
+WORKDIR /app
+COPY radscribe/package.json radscribe/package-lock.json* ./
+RUN npm ci
+
+FROM node:20-bookworm-slim AS build
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY radscribe/ .
+# Same-origin API (Caddy proxies /api to the backend) — no CORS in production.
+ARG NEXT_PUBLIC_API_URL=/api
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN npm run build
+
+FROM node:20-bookworm-slim AS runtime
+WORKDIR /app
+ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 NEXT_TELEMETRY_DISABLED=1
+COPY --from=build /app/.next/standalone ./
+COPY --from=build /app/.next/static ./.next/static
+COPY --from=build /app/public ./public
+RUN chown -R node:node /app
+USER node
+EXPOSE 3000
+CMD ["node", "server.js"]
