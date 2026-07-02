@@ -71,6 +71,7 @@ export class ReportsService {
           abnormal: !!it.abnormal,
           score: it.score || null,
           images: (it.images as any) ?? undefined,
+          subpoints: (it.subpoints as any) ?? undefined,
           orderIndex: it.orderIndex,
         })),
       }),

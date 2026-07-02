@@ -3,13 +3,25 @@ import { ConfigService } from "@nestjs/config";
 import { PrismaService } from "../prisma/prisma.service";
 import { encryptJson, decryptJson, splitSecrets, maskSecrets } from "../common/crypto";
 import { getAdapter } from "./adapters";
+import { hasPermission } from "../common/guards";
+import { JwtUser } from "../common/decorators";
+import { AuditService } from "../common/audit.service";
 
 @Injectable()
 export class IntegrationsService {
-  constructor(private prisma: PrismaService, private config: ConfigService) {}
+  constructor(
+    private prisma: PrismaService,
+    private config: ConfigService,
+    private audit: AuditService
+  ) {}
 
   private get key() {
     return this.config.get<string>("credentialsKey") || "dev-credentials-key";
+  }
+
+  // Admins manage every integration; radiologists only their own.
+  private ownerFilter(user: JwtUser) {
+    return hasPermission(user.permissions, "manage:integrations") ? {} : { ownerId: user.id };
   }
 
   // Never return plaintext credentials to the client.
@@ -36,8 +48,19 @@ export class IntegrationsService {
     };
   }
 
-  async list() {
-    const rows = await this.prisma.integration.findMany({ orderBy: { createdAt: "asc" } });
+  private async findOwned(id: string, user: JwtUser) {
+    const row = await this.prisma.integration.findFirst({
+      where: { id, ...this.ownerFilter(user) },
+    });
+    if (!row) throw new NotFoundException("Integration not found");
+    return row;
+  }
+
+  async list(user: JwtUser) {
+    const rows = await this.prisma.integration.findMany({
+      where: this.ownerFilter(user),
+      orderBy: { createdAt: "asc" },
+    });
     return rows.map((r) => this.redact(this.withSecretKeys(r)));
   }
 
@@ -46,10 +69,11 @@ export class IntegrationsService {
     return { ...row, _secretKeys: secrets ? Object.keys(secrets) : [] };
   }
 
-  async create(body: any) {
+  async create(user: JwtUser, body: any) {
     const { publicCfg, credentialsEnc } = this.store(body);
     const row = await this.prisma.integration.create({
       data: {
+        ownerId: user.id,
         type: String(body.type).toUpperCase() as any,
         name: body.name,
         status: "DISCONNECTED",
@@ -58,12 +82,12 @@ export class IntegrationsService {
         enabled: body.enabled ?? true,
       },
     });
+    this.audit.log(user.id, "create", "integration", { integrationId: row.id, type: row.type });
     return this.redact(this.withSecretKeys(row));
   }
 
-  async update(id: string, body: any) {
-    const existing = await this.prisma.integration.findUnique({ where: { id } });
-    if (!existing) throw new NotFoundException("Integration not found");
+  async update(user: JwtUser, id: string, body: any) {
+    const existing = await this.findOwned(id, user);
     const { publicCfg, credentialsEnc } = this.store({
       config: { ...(existing.config as any), ...(body.config || {}) },
     });
@@ -77,17 +101,19 @@ export class IntegrationsService {
         ...(body.status ? { status: String(body.status).toUpperCase() as any } : {}),
       },
     });
+    this.audit.log(user.id, "update", "integration", { integrationId: id });
     return this.redact(this.withSecretKeys(row));
   }
 
-  async remove(id: string) {
-    await this.prisma.integration.delete({ where: { id } }).catch(() => null);
+  async remove(user: JwtUser, id: string) {
+    await this.findOwned(id, user);
+    await this.prisma.integration.delete({ where: { id } });
+    this.audit.log(user.id, "delete", "integration", { integrationId: id });
     return { ok: true };
   }
 
-  async test(id: string) {
-    const row = await this.prisma.integration.findUnique({ where: { id } });
-    if (!row) throw new NotFoundException("Integration not found");
+  async test(user: JwtUser, id: string) {
+    const row = await this.findOwned(id, user);
     const secrets = row.credentialsEnc ? decryptJson<Record<string, string>>(row.credentialsEnc, this.key) : {};
     const adapter = getAdapter(row.type, { ...(row.config as any), ...(secrets || {}) });
     const ok = await adapter.test();

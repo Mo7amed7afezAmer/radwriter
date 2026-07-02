@@ -44,6 +44,7 @@ export class ItemInput {
   @IsBoolean() abnormal: boolean;
   @IsOptional() @IsString() score?: string;
   @IsOptional() images?: { id: string; src: string }[];
+  @IsOptional() subpoints?: { id: string; text: string }[];
   @IsInt() orderIndex: number;
 }
 

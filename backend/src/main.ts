@@ -2,19 +2,32 @@ import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { ValidationPipe } from "@nestjs/common";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
+import { Logger, LoggerErrorInterceptor } from "nestjs-pino";
 import helmet from "helmet";
 import { json, urlencoded } from "express";
 import { AppModule } from "./app.module";
+import { AllExceptionsFilter } from "./common/http-exception.filter";
+
+const isProd = process.env.NODE_ENV === "production";
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { cors: false });
+  const app = await NestFactory.create(AppModule, { cors: false, bufferLogs: true });
+
+  app.useLogger(app.get(Logger));
+  app.useGlobalInterceptors(new LoggerErrorInterceptor());
+  app.useGlobalFilters(new AllExceptionsFilter());
 
   app.setGlobalPrefix("api");
   app.use(helmet({ crossOriginResourcePolicy: false }));
 
-  // audio base64 payloads are large (§12) — generous limit for long dictations
-  app.use(json({ limit: "50mb" }));
-  app.use(urlencoded({ extended: true, limit: "50mb" }));
+  // Audio/docx base64 payloads are large — but only on the AI + template-extract
+  // routes. Everything else keeps a tight limit.
+  const large = json({ limit: "50mb" });
+  app.use("/api/ai", large);
+  app.use("/api/templates/extract", large);
+  app.use("/api/templates/analyze", json({ limit: "5mb" }));
+  app.use(json({ limit: "1mb" }));
+  app.use(urlencoded({ extended: true, limit: "1mb" }));
 
   app.enableCors({
     origin: process.env.CORS_ORIGIN || "http://localhost:5173",
@@ -25,18 +38,20 @@ async function bootstrap() {
     new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: false })
   );
 
-  const swagger = new DocumentBuilder()
-    .setTitle("RadScribe API")
-    .setDescription("Voice-driven, template-aware radiology reporting backend.")
-    .setVersion("1.0")
-    .addBearerAuth()
-    .build();
-  SwaggerModule.setup("docs", app, SwaggerModule.createDocument(app, swagger));
+  // API docs are a dev/staging tool — never exposed in production.
+  if (!isProd) {
+    const swagger = new DocumentBuilder()
+      .setTitle("RadScribe API")
+      .setDescription("Voice-driven, template-aware radiology reporting backend.")
+      .setVersion("1.0")
+      .addBearerAuth()
+      .build();
+    SwaggerModule.setup("docs", app, SwaggerModule.createDocument(app, swagger));
+  }
 
   const port = parseInt(process.env.PORT || "4000", 10);
   await app.listen(port);
-  // eslint-disable-next-line no-console
-  console.log(`RadScribe API on http://localhost:${port}/api  (docs: /docs)`);
+  app.get(Logger).log(`RadScribe API on http://localhost:${port}/api${isProd ? "" : "  (docs: /docs)"}`);
 }
 
 bootstrap();

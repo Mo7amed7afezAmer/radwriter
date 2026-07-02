@@ -32,8 +32,11 @@
     "class-validator": "^0.14.1",
     "helmet": "^8.0.0",
     "mammoth": "^1.8.0",
+    "nestjs-pino": "^4.6.1",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
+    "pino": "^10.3.1",
+    "pino-http": "^11.0.0",
     "prisma": "^6.2.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"

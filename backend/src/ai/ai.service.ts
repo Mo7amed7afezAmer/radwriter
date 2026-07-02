@@ -33,10 +33,11 @@ export class AiService {
     }));
   }
 
-  private async meter(task: any, status: any, latencyMs: number) {
+  private async meter(task: any, status: any, latencyMs: number, userId?: string) {
     try {
       await this.prisma.aiUsage.create({
         data: {
+          userId: userId ?? null,
           task,
           model: this.config.get<string>("ai.geminiModel") || "mock",
           status,
@@ -48,26 +49,30 @@ export class AiService {
     }
   }
 
-  async transcribe(dto: TranscribeDto): Promise<{ text: string }> {
+  async transcribe(dto: TranscribeDto, userId?: string): Promise<{ text: string }> {
     const start = Date.now();
+    // REAL Gemini transcription only — no silent empty-string fallback.
     if (!this.useGemini) {
-      await this.meter("TRANSCRIBE", "SUCCESS", Date.now() - start);
-      // No key → cannot transcribe audio; return empty so the client can
-      // prompt the user to type instead.
-      return { text: "" };
+      await this.meter("TRANSCRIBE", "ERROR", Date.now() - start, userId);
+      throw new ServiceUnavailableException("AI is not configured (missing Gemini API key).");
     }
     try {
       const text = await this.gemini.transcribe(dto.audioBase64, dto.mimeType);
-      await this.meter("TRANSCRIBE", "SUCCESS", Date.now() - start);
+      await this.meter("TRANSCRIBE", "SUCCESS", Date.now() - start, userId);
       return { text };
     } catch (err) {
       this.logger.error(`transcribe failed: ${(err as Error).message}`);
-      await this.meter("TRANSCRIBE", "ERROR", Date.now() - start);
-      return { text: "" };
+      await this.meter("TRANSCRIBE", "ERROR", Date.now() - start, userId);
+      throw new ServiceUnavailableException(
+        `Transcription failed: ${(err as Error).message}`.slice(0, 200)
+      );
     }
   }
 
-  async structure(dto: StructureDto): Promise<{ results: StructuredResult[]; mode: string; model: string }> {
+  async structure(
+    dto: StructureDto,
+    userId?: string
+  ): Promise<{ results: StructuredResult[]; mode: string; model: string }> {
     const start = Date.now();
     const mode = (dto.mode || "CONCISE").toLowerCase();
     const sections = this.mapSections(dto.sections);
@@ -76,18 +81,18 @@ export class AiService {
 
     // REAL Gemini structuring only — no demo/heuristic fallback.
     if (!this.useGemini) {
-      await this.meter("STRUCTURE", "ERROR", Date.now() - start);
+      await this.meter("STRUCTURE", "ERROR", Date.now() - start, userId);
       throw new ServiceUnavailableException("AI is not configured (missing Gemini API key).");
     }
     if (!sections.length) return { results: [], mode, model };
 
     try {
       const results = await this.gemini.structure(dto.transcript, mode, sections);
-      await this.meter("STRUCTURE", "SUCCESS", Date.now() - start);
+      await this.meter("STRUCTURE", "SUCCESS", Date.now() - start, userId);
       return { results, mode, model };
     } catch (err) {
       this.logger.error(`Gemini structure failed: ${(err as Error).message}`);
-      await this.meter("STRUCTURE", "ERROR", Date.now() - start);
+      await this.meter("STRUCTURE", "ERROR", Date.now() - start, userId);
       throw new ServiceUnavailableException(
         `Structuring failed: ${(err as Error).message}`.slice(0, 200)
       );

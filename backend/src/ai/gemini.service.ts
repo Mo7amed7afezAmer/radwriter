@@ -122,18 +122,48 @@ export class GeminiService {
     return !!this.apiKey;
   }
 
-  private async call(body: any): Promise<any> {
+  // One attempt with a hard timeout; retried below on transient failures.
+  private async attempt(body: any, timeoutMs: number): Promise<any> {
     const url = `${this.base}/${this.model}:generateContent?key=${this.apiKey}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`Gemini ${res.status}: ${text.slice(0, 300)}`);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: ac.signal,
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        const err: any = new Error(`Gemini ${res.status}: ${text.slice(0, 300)}`);
+        err.status = res.status;
+        throw err;
+      }
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
     }
-    return res.json();
+  }
+
+  private async call(body: any, timeoutMs = 60_000): Promise<any> {
+    const maxAttempts = 3; // 1 try + 2 retries on 429/5xx/network/timeout
+    let lastErr: any;
+    for (let i = 0; i < maxAttempts; i++) {
+      try {
+        return await this.attempt(body, timeoutMs);
+      } catch (err: any) {
+        lastErr = err;
+        const status = err?.status as number | undefined;
+        const transient =
+          status === undefined || status === 429 || (status >= 500 && status < 600);
+        if (!transient || i === maxAttempts - 1) throw err;
+        const backoff = 500 * 2 ** i;
+        this.logger.warn(`Gemini transient failure (${err.message?.slice(0, 120)}), retry in ${backoff}ms`);
+        await new Promise((r) => setTimeout(r, backoff));
+      }
+    }
+    throw lastErr;
   }
 
   private extractText(data: any): string {

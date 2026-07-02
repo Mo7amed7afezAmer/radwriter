@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { IntegrationsService } from "./integrations.service";
+import { CurrentUser, JwtUser } from "../common/decorators";
 
 @ApiTags("integrations")
 @ApiBearerAuth()
@@ -9,27 +10,27 @@ export class IntegrationsController {
   constructor(private integrations: IntegrationsService) {}
 
   @Get()
-  list() {
-    return this.integrations.list();
+  list(@CurrentUser() u: JwtUser) {
+    return this.integrations.list(u);
   }
 
   @Post()
-  create(@Body() body: any) {
-    return this.integrations.create(body);
+  create(@CurrentUser() u: JwtUser, @Body() body: any) {
+    return this.integrations.create(u, body);
   }
 
   @Patch(":id")
-  update(@Param("id") id: string, @Body() body: any) {
-    return this.integrations.update(id, body);
+  update(@CurrentUser() u: JwtUser, @Param("id") id: string, @Body() body: any) {
+    return this.integrations.update(u, id, body);
   }
 
   @Delete(":id")
-  remove(@Param("id") id: string) {
-    return this.integrations.remove(id);
+  remove(@CurrentUser() u: JwtUser, @Param("id") id: string) {
+    return this.integrations.remove(u, id);
   }
 
   @Post(":id/test")
-  test(@Param("id") id: string) {
-    return this.integrations.test(id);
+  test(@CurrentUser() u: JwtUser, @Param("id") id: string) {
+    return this.integrations.test(u, id);
   }
 }
