@@ -1,0 +1,687 @@
+import { create } from "zustand";
+import type {
+  Template,
+  TemplateSection,
+  TemplateFindingSeed,
+  ReportSection,
+  Finding,
+  FindingItem,
+  ReportSettings,
+  DictationMode,
+  StructureResult,
+} from "@/types";
+import { SEED_TEMPLATES } from "@/data/templates";
+import { uid, slug, escapeHtml, htmlToText } from "@/lib/utils";
+
+const SETTINGS_KEY = "radscribe-settings";
+
+const DEFAULT_SETTINGS: ReportSettings = {
+  fontFamily: "Georgia",
+  fontSize: 15,
+  lineSpacing: 1.6,
+  showSeparators: true,
+  defaultMode: "concise",
+  defaultItalic: false,
+  organBullet: "disc",
+  findingBullet: "dash",
+  subpointBullet: "circle",
+  listPreset: "disc-dash-circle",
+};
+
+function loadSettings(): ReportSettings {
+  if (typeof window === "undefined") return DEFAULT_SETTINGS;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const merged = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    // migrate the removed "academic" structuring mode → concise
+    if (merged.defaultMode !== "verbatim" && merged.defaultMode !== "concise") {
+      merged.defaultMode = "concise";
+    }
+    return merged;
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function saveSettings(s: ReportSettings) {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+}
+
+// ---- Build a live report section list from a template (§11 loadTemplate) ----
+
+// Flatten a template seed's nested children into a flat list of subpoint lines
+// (the live report keeps the organ → finding → parameter levels; nested template
+// groups collapse into parameters, with deeper labels joined as a path).
+function flattenChildren(children: TemplateFindingSeed[], prefix = ""): string[] {
+  const out: string[] = [];
+  for (const c of children) {
+    const label = c.region ? `${prefix}${c.region}: ` : prefix;
+    const text = (c.normalText || "").trim();
+    if (text) out.push(`${label}${text}`.trim());
+    else if (c.region) out.push(`${c.region}:`);
+    for (const sp of c.subpoints || []) out.push(`${label}${sp}`.trim());
+    if (c.children?.length) out.push(...flattenChildren(c.children, label));
+  }
+  return out;
+}
+
+function buildFinding(seed: TemplateFindingSeed): Finding {
+  const subTexts = [...(seed.subpoints || []), ...(seed.children?.length ? flattenChildren(seed.children) : [])];
+  return {
+    id: uid("fnd"),
+    region: seed.region,
+    normalText: seed.normalText,
+    abnormal: false,
+    items: [{ id: uid("itm"), text: seed.normalText }],
+    subpoints: subTexts.map((t) => ({ id: uid("sp"), text: t })),
+    images: [],
+  };
+}
+
+function buildSections(template: Template): ReportSection[] {
+  return template.sections.map((s: TemplateSection): ReportSection => {
+    if (s.kind === "findings") {
+      return {
+        id: s.id,
+        name: s.name,
+        kind: "findings",
+        grouped: s.grouped,
+        bulletStyle: s.bulletStyle,
+        findings: (s.findings || []).map(buildFinding),
+      };
+    }
+    return {
+      id: s.id,
+      name: s.name,
+      kind: "prose",
+      isConclusion: s.isConclusion,
+      normalImpression: s.normalImpression,
+      html: s.defaultProse || "<p></p>",
+    };
+  });
+}
+
+// ---- Impression derivation (§9, §11) ----------------------------------------
+
+function deriveImpression(sections: ReportSection[], normalImpression?: string): string {
+  const lines: string[] = [];
+  for (const sec of sections) {
+    if (sec.kind !== "findings" || !sec.findings) continue;
+    for (const f of sec.findings) {
+      if (!f.abnormal) continue;
+      for (const it of f.items) {
+        const line = (it.impression && it.impression.trim()) || htmlToText(it.text);
+        if (line) lines.push(line);
+      }
+    }
+  }
+  if (lines.length === 0) {
+    return `<p>${escapeHtml(normalImpression || "No acute abnormality.")}</p>`;
+  }
+  return `<ol>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ol>`;
+}
+
+function reDeriveConclusions(sections: ReportSection[]): ReportSection[] {
+  return sections.map((s) =>
+    s.kind === "prose" && s.isConclusion
+      ? { ...s, html: deriveImpression(sections, s.normalImpression) }
+      : s
+  );
+}
+
+// True when the report has a dedicated conclusion/impression section. When it
+// does NOT, findings sections are "combined" — each finding carries its own
+// conclusion, so a dictated finding's impression is folded into the same bullet
+// (radiologists who keep findings + conclusion in one section).
+function hasConclusionSection(sections: ReportSection[]): boolean {
+  return sections.some(
+    (s) =>
+      s.kind === "prose" &&
+      (s.isConclusion || /\b(impression|conclusion|opinion)\b/i.test(s.name))
+  );
+}
+
+// Fold a finding's conclusion (impression line) into its own text so finding +
+// conclusion read as one bullet — used only for combined sections (above).
+function withConclusion(text: string, impression?: string): string {
+  const t = text.trim();
+  const imp = (impression || "").trim();
+  if (!imp || t.toLowerCase().includes(imp.toLowerCase())) return t;
+  const sep = /[.!?]["')\]]?$/.test(t) ? " " : ". ";
+  return `${t}${sep}${imp}`;
+}
+
+// Match a dictated region to an existing finding's region so an abnormal finding
+// reliably REPLACES the right normal default — tolerant of name differences
+// (e.g. "Heart" ↔ "Heart and Vessels", "lung" ↔ "Lungs") that can arise with
+// AI-created templates or the offline fallback.
+function matchFindingByRegion(findings: Finding[], region: string): Finding | undefined {
+  const r = region.toLowerCase().trim();
+  if (!r) return undefined;
+  // 1) exact
+  let m = findings.find((f) => f.region.toLowerCase().trim() === r);
+  if (m) return m;
+  // 2) containment either direction (only against findings that have a region)
+  m = findings.find((f) => {
+    const fr = f.region.toLowerCase().trim();
+    return !!fr && (fr.includes(r) || r.includes(fr));
+  });
+  if (m) return m;
+  // 3) shared significant first word
+  const first = r.split(/\s+/)[0];
+  if (first.length > 3) {
+    m = findings.find((f) => f.region.toLowerCase().includes(first));
+    if (m) return m;
+  }
+  return undefined;
+}
+
+// ---- Store -------------------------------------------------------------------
+
+interface ReportState {
+  templates: Template[];
+  selectedTemplateId: string;
+  clinicalInfo: string; // retained for backend (UI section removed)
+  sections: ReportSection[];
+  mode: DictationMode;
+  settings: ReportSettings;
+  structured: boolean;
+  reportNonce: number;
+
+  // selectors
+  getTemplate: (id?: string) => Template | undefined;
+
+  // template -> report
+  loadTemplate: (id: string) => void;
+  newReport: () => void;
+
+  // sections
+  setSectionName: (sectionId: string, name: string) => void;
+
+  // prose
+  setSectionHtml: (sectionId: string, html: string) => void;
+
+  // findings
+  setFindingHeading: (sectionId: string, findingId: string, value: string) => void;
+  setFindingItemText: (
+    sectionId: string,
+    findingId: string,
+    itemId: string,
+    html: string
+  ) => void;
+  addFindingItem: (sectionId: string, findingId: string) => void;
+  deleteFinding: (sectionId: string, findingId: string) => void;
+  deleteFindingItem: (sectionId: string, findingId: string, itemId: string) => void;
+  revertFinding: (sectionId: string, findingId: string) => void;
+  reorderFindings: (sectionId: string, oldIndex: number, newIndex: number) => void;
+
+  // subpoints (parameters rendered as sub-bullets)
+  setSubpointText: (sectionId: string, findingId: string, subId: string, html: string) => void;
+  addSubpoint: (sectionId: string, findingId: string) => void;
+  deleteSubpoint: (sectionId: string, findingId: string, subId: string) => void;
+
+  // §9a score + image (finding-scoped)
+  setFindingScore: (
+    sectionId: string,
+    findingId: string,
+    value: string,
+    itemId?: string
+  ) => void;
+  attachFindingImage: (sectionId: string, findingId: string, dataUrl: string) => void;
+  removeFindingImage: (sectionId: string, findingId: string, imageId: string) => void;
+
+  // dictation
+  insertStructured: (results: StructureResult[], opts?: { replace?: boolean }) => void;
+  regenerateImpression: () => void;
+  regenerateFindings: () => void;
+
+  // settings / mode
+  setMode: (m: DictationMode) => void;
+  patchSettings: (p: Partial<ReportSettings>) => void;
+  toggleStructured: () => void;
+
+  // template CRUD (§11)
+  addTemplate: (t: Template) => void;
+  duplicateTemplate: (id: string) => void;
+  removeTemplate: (id: string) => void;
+  importTemplate: (t: Template) => void;
+  hydrateSettings: () => void;
+}
+
+// ---- Immutable update helpers ------------------------------------------------
+// Every finding/subpoint mutator walks the same path: find the section by id,
+// then (usually) the finding by id, and return a new tree with just that node
+// replaced. These two helpers capture that traversal once so each action only
+// describes the actual change, keeping the updates consistent and immutable.
+
+function updateSection(
+  sections: ReportSection[],
+  sectionId: string,
+  fn: (sec: ReportSection) => ReportSection
+): ReportSection[] {
+  return sections.map((sec) => (sec.id === sectionId ? fn(sec) : sec));
+}
+
+function updateFinding(
+  sections: ReportSection[],
+  sectionId: string,
+  findingId: string,
+  fn: (f: Finding) => Finding
+): ReportSection[] {
+  return updateSection(sections, sectionId, (sec) =>
+    sec.findings
+      ? { ...sec, findings: sec.findings.map((f) => (f.id === findingId ? fn(f) : f)) }
+      : sec
+  );
+}
+
+export const useReportStore = create<ReportState>((set, get) => {
+  const initialTemplate = SEED_TEMPLATES[0];
+  return {
+    templates: SEED_TEMPLATES,
+    selectedTemplateId: initialTemplate.id,
+    clinicalInfo: "",
+    sections: buildSections(initialTemplate),
+    mode: DEFAULT_SETTINGS.defaultMode,
+    settings: DEFAULT_SETTINGS,
+    structured: false,
+    reportNonce: 0,
+
+    getTemplate: (id) => {
+      const tid = id || get().selectedTemplateId;
+      return get().templates.find((t) => t.id === tid);
+    },
+
+    hydrateSettings: () => {
+      const s = loadSettings();
+      set({ settings: s, mode: s.defaultMode });
+    },
+
+    loadTemplate: (id) => {
+      const tpl = get().templates.find((t) => t.id === id);
+      if (!tpl) return;
+      set({
+        selectedTemplateId: id,
+        sections: buildSections(tpl),
+        structured: false,
+      });
+    },
+
+    newReport: () => {
+      const tpl = get().getTemplate();
+      if (!tpl) return;
+      set((s) => ({
+        sections: buildSections(tpl),
+        clinicalInfo: "",
+        structured: false,
+        reportNonce: s.reportNonce + 1,
+      }));
+    },
+
+    setSectionName: (sectionId, name) =>
+      set((s) => ({
+        sections: updateSection(s.sections, sectionId, (sec) => ({ ...sec, name })),
+      })),
+
+    setSectionHtml: (sectionId, html) =>
+      set((s) => ({
+        sections: updateSection(s.sections, sectionId, (sec) =>
+          sec.kind === "prose" ? { ...sec, html } : sec
+        ),
+      })),
+
+    setFindingHeading: (sectionId, findingId, value) =>
+      set((s) => ({
+        sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
+          ...f,
+          region: value,
+        })),
+      })),
+
+    setFindingItemText: (sectionId, findingId, itemId, html) =>
+      set((s) => ({
+        sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
+          ...f,
+          items: f.items.map((it) => (it.id === itemId ? { ...it, text: html } : it)),
+        })),
+      })),
+
+    addFindingItem: (sectionId, findingId) =>
+      set((s) => ({
+        sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
+          ...f,
+          items: [...f.items, { id: uid("itm"), text: "" }],
+        })),
+      })),
+
+    setSubpointText: (sectionId, findingId, subId, html) =>
+      set((s) => ({
+        sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
+          ...f,
+          subpoints: (f.subpoints || []).map((sp) =>
+            sp.id === subId ? { ...sp, text: html } : sp
+          ),
+        })),
+      })),
+
+    addSubpoint: (sectionId, findingId) =>
+      set((s) => ({
+        sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
+          ...f,
+          subpoints: [...(f.subpoints || []), { id: uid("sp"), text: "" }],
+        })),
+      })),
+
+    deleteSubpoint: (sectionId, findingId, subId) =>
+      set((s) => ({
+        sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
+          ...f,
+          subpoints: (f.subpoints || []).filter((sp) => sp.id !== subId),
+        })),
+      })),
+
+    deleteFinding: (sectionId, findingId) =>
+      set((s) => ({
+        sections: reDeriveConclusions(
+          updateSection(s.sections, sectionId, (sec) =>
+            sec.findings
+              ? { ...sec, findings: sec.findings.filter((f) => f.id !== findingId) }
+              : sec
+          )
+        ),
+      })),
+
+    deleteFindingItem: (sectionId, findingId, itemId) =>
+      set((s) => ({
+        sections: reDeriveConclusions(
+          updateFinding(s.sections, sectionId, findingId, (f) =>
+            f.items.length <= 1
+              ? f
+              : { ...f, items: f.items.filter((it) => it.id !== itemId) }
+          )
+        ),
+      })),
+
+    revertFinding: (sectionId, findingId) =>
+      set((s) => ({
+        sections: reDeriveConclusions(
+          updateFinding(s.sections, sectionId, findingId, (f) => ({
+            ...f,
+            abnormal: false,
+            score: undefined,
+            items: [{ id: uid("itm"), text: f.normalText }],
+          }))
+        ),
+      })),
+
+    reorderFindings: (sectionId, oldIndex, newIndex) =>
+      set((s) => ({
+        sections: updateSection(s.sections, sectionId, (sec) => {
+          if (!sec.findings) return sec;
+          const arr = [...sec.findings];
+          const [moved] = arr.splice(oldIndex, 1);
+          arr.splice(newIndex, 0, moved);
+          return { ...sec, findings: arr };
+        }),
+      })),
+
+    setFindingScore: (sectionId, findingId, value, itemId) =>
+      set((s) => ({
+        sections: updateFinding(s.sections, sectionId, findingId, (f) =>
+          itemId
+            ? {
+                ...f,
+                items: f.items.map((it) =>
+                  it.id === itemId ? { ...it, score: value || undefined } : it
+                ),
+              }
+            : { ...f, score: value || undefined }
+        ),
+      })),
+
+    attachFindingImage: (sectionId, findingId, dataUrl) =>
+      set((s) => ({
+        sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
+          ...f,
+          images: [...(f.images || []), { id: uid("img"), src: dataUrl }],
+        })),
+      })),
+
+    removeFindingImage: (sectionId, findingId, imageId) =>
+      set((s) => ({
+        sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
+          ...f,
+          images: (f.images || []).filter((im) => im.id !== imageId),
+        })),
+      })),
+
+    insertStructured: (results, opts = {}) =>
+      set((s) => {
+        const replace = !!opts.replace;
+        const tpl = get().getTemplate();
+        let sections: ReportSection[] = s.sections.map((sec) => ({
+          ...sec,
+          findings: sec.findings
+            ? sec.findings.map((f) => ({
+                ...f,
+                items: f.items.map((i) => ({ ...i })),
+                subpoints: f.subpoints ? f.subpoints.map((sp) => ({ ...sp })) : f.subpoints,
+              }))
+            : sec.findings,
+        }));
+
+        // `replace` mode (for re-structuring a whole accumulated transcript)
+        // resets findings sections to their template normals before applying the
+        // full result set, keeping it idempotent (no duplicates) and yielding one
+        // updated paragraph per finding. Live & push-to-talk use append mode.
+        if (replace) {
+          sections = sections.map((sec) => {
+            if (sec.kind !== "findings") return sec;
+            const tsec = tpl?.sections.find((t) => t.id === sec.id);
+            return { ...sec, findings: (tsec?.findings || []).map(buildFinding) };
+          });
+        }
+
+        const proseSections = sections.filter((x) => x.kind === "prose");
+        const findingsSections = sections.filter((x) => x.kind === "findings");
+
+        const resolveFindings = (r: StructureResult) =>
+          findingsSections.find((x) => x.id === r.sectionId) ||
+          findingsSections.find(
+            (x) => x.name.toLowerCase() === (r.sectionName || "").toLowerCase()
+          ) ||
+          findingsSections[0];
+
+        // ---- prose: consolidate per target section into one paragraph ----
+        const proseGroups = new Map<string, { target: ReportSection; texts: string[] }>();
+        for (const r of results) {
+          if (r.kind !== "prose" || !r.text.trim()) continue;
+          const target =
+            proseSections.find((x) => x.id === r.sectionId) ||
+            proseSections.find(
+              (x) => x.name.toLowerCase() === (r.sectionName || "").toLowerCase()
+            ) ||
+            proseSections.find((x) => !x.isConclusion);
+          if (!target) continue;
+          const g = proseGroups.get(target.id) || { target, texts: [] };
+          g.texts.push(r.text.trim());
+          proseGroups.set(target.id, g);
+        }
+        for (const { target, texts } of proseGroups.values()) {
+          const para = `<p>${escapeHtml(texts.join(" "))}</p>`;
+          const tplDefault =
+            tpl?.sections.find((ts) => ts.id === target.id)?.defaultProse || "";
+          const isPristine =
+            !target.html || target.html === tplDefault || target.html === "<p></p>";
+          target.html = replace || isPristine ? para : `${target.html}${para}`;
+        }
+
+        // ---- findings: the model targets an existing finding (bullet) by its
+        //      findingId to UPDATE it, or returns findingId:"" to create a NEW
+        //      bullet in the correct section/region (§ user request). ----
+        // When the report has no separate conclusion section, findings sections
+        // carry their own conclusion → fold each result's impression into the
+        // bullet text and don't store a separate impression line.
+        const combined = !hasConclusionSection(sections);
+        const makeItem = (r: StructureResult): FindingItem => ({
+          id: uid("itm"),
+          text: escapeHtml(combined ? withConclusion(r.text, r.impression) : r.text.trim()),
+          impression: combined ? undefined : r.impression || undefined,
+        });
+
+        for (const r of results) {
+          if (r.kind !== "findings" || !r.text.trim()) continue;
+
+          // 0) UPDATE an existing SUBPOINT (parameter) by id, in place. The model
+          //    targets a listed parameter when the dictation states its value
+          //    (e.g. "ejection fraction 55%"); search every findings section.
+          if (r.subpointId) {
+            let done = false;
+            for (const sec of findingsSections) {
+              for (const f of sec.findings!) {
+                const sp = (f.subpoints || []).find((x) => x.id === r.subpointId);
+                if (sp) {
+                  sp.text = escapeHtml(r.text.trim());
+                  done = true;
+                  break;
+                }
+              }
+              if (done) break;
+            }
+            if (done) continue;
+          }
+
+          const target = resolveFindings(r);
+          if (!target || !target.findings) continue;
+
+          // 1) UPDATE an existing finding by id (search every findings section —
+          //    the id is unique). The model returns the COMPLETE updated text.
+          if (r.findingId) {
+            let updated = false;
+            for (const sec of findingsSections) {
+              const f = sec.findings!.find((ff) => ff.items.some((i) => i.id === r.findingId));
+              if (!f) continue;
+              const it = f.items.find((i) => i.id === r.findingId)!;
+              it.text = escapeHtml(combined ? withConclusion(r.text, r.impression) : r.text.trim());
+              it.impression = combined ? undefined : r.impression || undefined;
+              if (r.abnormal) f.abnormal = true;
+              else if (f.items.length === 1) {
+                f.abnormal = false;
+                f.normalText = r.text.trim();
+              }
+              updated = true;
+              break;
+            }
+            if (updated) continue;
+          }
+
+          // 2) NEW finding → place it in the matching region, else create one.
+          const region = r.region ? matchFindingByRegion(target.findings, r.region) : undefined;
+          if (region) {
+            const onlyNormal = region.items.length === 1 && !region.abnormal;
+            if (onlyNormal) {
+              // replace the region's lone normal default
+              region.items = [makeItem(r)];
+              region.abnormal = r.abnormal;
+              if (!r.abnormal) region.normalText = r.text.trim();
+            } else {
+              // region already has dictated findings → add a new bullet
+              region.items.push(makeItem(r));
+              if (r.abnormal) region.abnormal = true;
+            }
+          } else {
+            target.findings.push({
+              id: uid("fnd"),
+              region: target.grouped ? r.region || "" : "",
+              normalText: r.text.trim(),
+              abnormal: r.abnormal,
+              items: [makeItem(r)],
+              images: [],
+            });
+          }
+        }
+
+        sections = reDeriveConclusions(sections);
+        return { sections, structured: true };
+      }),
+
+    regenerateImpression: () =>
+      set((s) => ({ sections: reDeriveConclusions(s.sections) })),
+
+    regenerateFindings: () => {
+      const tpl = get().getTemplate();
+      if (!tpl) return;
+      set((s) => ({
+        sections: s.sections.map((sec) => {
+          if (sec.kind !== "findings") return sec;
+          const tsec = tpl.sections.find((t) => t.id === sec.id);
+          return tsec ? { ...sec, findings: (tsec.findings || []).map(buildFinding) } : sec;
+        }),
+      }));
+    },
+
+    setMode: (m) => set({ mode: m }),
+
+    patchSettings: (p) =>
+      set((s) => {
+        const next = { ...s.settings, ...p };
+        saveSettings(next);
+        return { settings: next };
+      }),
+
+    toggleStructured: () => set((s) => ({ structured: !s.structured })),
+
+    addTemplate: (t) => set((s) => ({ templates: [...s.templates, t] })),
+
+    duplicateTemplate: (id) =>
+      set((s) => {
+        const src = s.templates.find((t) => t.id === id);
+        if (!src) return {};
+        const copy: Template = {
+          ...src,
+          id: `${src.id}-copy-${uid("t")}`,
+          name: `${src.name} (copy)`,
+          updatedAt: new Date().toISOString(),
+          sections: src.sections.map((sec) => ({ ...sec })),
+        };
+        return { templates: [...s.templates, copy] };
+      }),
+
+    removeTemplate: (id) =>
+      set((s) => ({ templates: s.templates.filter((t) => t.id !== id) })),
+
+    importTemplate: (t) =>
+      set((s) => {
+        const exists = s.templates.some((x) => x.id === t.id);
+        const templates = exists
+          ? s.templates.map((x) => (x.id === t.id ? t : x))
+          : [...s.templates, t];
+        const isCurrent = s.selectedTemplateId === t.id;
+        return {
+          templates,
+          ...(isCurrent
+            ? { sections: buildSections(t), selectedTemplateId: t.id }
+            : {}),
+        };
+      }),
+  };
+});
+
+// Helper used by TemplateUpload to turn parsed sections into a Template
+export function makeTemplate(
+  name: string,
+  modality: string,
+  bodyPart: string,
+  sections: TemplateSection[]
+): Template {
+  return {
+    id: `${slug(name) || "template"}-${uid("t")}`,
+    name,
+    modality,
+    bodyPart,
+    sections,
+    updatedAt: new Date().toISOString(),
+  };
+}

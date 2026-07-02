@@ -1,0 +1,43 @@
+"use client";
+
+import { Mic, LayoutTemplate, ClipboardCheck, ImagePlus, Workflow, AudioWaveform } from "lucide-react";
+import PageContainer from "@/components/layout/PageContainer";
+import Header from "@/components/layout/Header";
+
+const TOPICS = [
+  { icon: LayoutTemplate, title: "Templates drive everything", body: "Upload a .docx or paste your template — AI analyzes it into ordered sections with your section names verbatim, inferring prose vs findings and pulling out each region's normal text. Review and edit everything (names, normal sentences) before saving. Two sections or five, grouped findings or a flat list: the report renders exactly what your template defines." },
+  { icon: Mic, title: "Dictate by voice", body: "Pick a structuring style (Verbatim or Concise), tap the mic, and dictate. In the Instant workflow, speech is transcribed and AI-structured straight into the right sections — examination/technique narration into prose, findings into the findings section, numbers normalized." },
+  { icon: AudioWaveform, title: "Dictate at the cursor", body: "Click anywhere in the report to place your cursor — a small wavy-audio icon appears just above it. Click the icon, speak a phrase, and it's transcribed (grammar & punctuation corrected only, no re-structuring) and inserted right where the cursor is. Click again to stop." },
+  { icon: ClipboardCheck, title: "Review workflow", body: "Switch the Scribe panel to Review to check the transcript before it touches the report. Each dictated take collects in an editable box — fix any mis-heard words, dictate more, then click Apply to structure and insert it." },
+  { icon: ImagePlus, title: "Attach images to findings", body: "Select a finding and attach an image — it appears in the side rail beside that finding, never inline in the report text." },
+  { icon: Workflow, title: "Send to your systems", body: "Connect EHR (FHIR), RIS (HL7 v2), PACS (DICOM SR) or a generic webhook. The report Send menu routes through the matching adapter." },
+];
+
+export default function HelpPage() {
+  return (
+    <PageContainer>
+      <Header title="Help Center" subtitle="Everything you need to report faster with RadScribe." />
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {TOPICS.map((t) => {
+          const Icon = t.icon;
+          return (
+            <div key={t.title} className="rounded-2xl p-4" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
+              <span className="grid h-9 w-9 place-items-center rounded-xl" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
+                <Icon size={17} />
+              </span>
+              <h3 className="mt-3 text-[14px] font-semibold" style={{ color: "var(--text)" }}>{t.title}</h3>
+              <p className="mt-1 text-[13px] leading-relaxed" style={{ color: "var(--text-muted)" }}>{t.body}</p>
+            </div>
+          );
+        })}
+      </div>
+      <div className="mt-4 rounded-2xl p-4" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
+        <h3 className="text-[14px] font-semibold" style={{ color: "var(--text)" }}>Keyboard & login</h3>
+        <p className="mt-1 text-[13px]" style={{ color: "var(--text-muted)" }}>
+          Default credentials: <code>admin@radscribe.local</code> / <code>Admin123!</code>. The app stays fully usable
+          if the backend is offline — your edits are kept locally and sync when the API returns.
+        </p>
+      </div>
+    </PageContainer>
+  );
+}

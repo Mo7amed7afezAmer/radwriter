@@ -1,0 +1,149 @@
+// ============================================================
+// RadScribe core types (§8a, §11)
+// The template's section list is the single source of truth.
+// There is NO fixed Technique/Findings/Impression skeleton and
+// NO SECTION_ORDER / SECTION_TITLES constant anywhere.
+// ============================================================
+
+import type { BulletShape, ListStyle } from "@/lib/bullets";
+export type { BulletShape, ListStyle };
+
+export type SectionKind = "prose" | "findings";
+
+export type DictationMode = "verbatim" | "concise";
+
+// ---- Template model (§8a) ----------------------------------
+
+export interface TemplateFindingSeed {
+  region: string; // '' ⇒ headingless / flat entry
+  normalText: string;
+  subpoints?: string[]; // optional parameters rendered as sub-bullets
+  children?: TemplateFindingSeed[]; // nested sub-findings (template builder only)
+}
+
+export interface TemplateSection {
+  id: string; // stable key (slug of name + index)
+  name: string; // the radiologist's OWN label, shown verbatim in the UI
+  kind: SectionKind; // 'prose' = free-text block; 'findings' = finding list
+  grouped: boolean; // findings only: true = organ headings, false = flat list
+  defaultProse?: string; // prose sections: starting HTML
+  findings?: TemplateFindingSeed[]; // findings sections
+  normalImpression?: string; // optional fallback for a conclusion section
+  isConclusion?: boolean; // prose section flagged for optional auto-derive
+  bulletStyle?: ListStyle; // findings sections: detected bullet / numbering style
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  modality: string;
+  bodyPart: string;
+  sections: TemplateSection[]; // ORDER = display order; any count ≥ 1
+  updatedAt?: string;
+}
+
+// ---- Live report model (§11) -------------------------------
+
+export interface FindingImage {
+  id: string;
+  src: string; // data URL
+}
+
+export interface FindingItem {
+  id: string;
+  text: string; // RICH html
+  impression?: string;
+  score?: string;
+}
+
+export interface Finding {
+  id: string;
+  region: string; // '' ⇒ headingless (flat) / grouped:false
+  items: FindingItem[];
+  normalText: string;
+  abnormal: boolean;
+  score?: string; // score on the whole finding/heading
+  images?: FindingImage[]; // thumbnails for the side rail (NOT body)
+  subpoints?: FindingItem[]; // parameters rendered as sub-bullets (different shape)
+}
+
+export interface ReportSection {
+  id: string; // matches the template section id
+  name: string; // verbatim label shown in the UI
+  kind: SectionKind;
+  grouped?: boolean; // findings sections only
+  isConclusion?: boolean; // prose section flagged for optional auto-derive
+  normalImpression?: string;
+  html?: string; // prose sections: the editable body
+  findings?: Finding[]; // findings sections
+  bulletStyle?: ListStyle; // findings sections: per-section bullet / numbering style
+}
+
+// ---- Settings (§10b, §11) ----------------------------------
+
+export interface ReportSettings {
+  fontFamily: string;
+  fontSize: number;
+  lineSpacing: number;
+  showSeparators: boolean;
+  defaultMode: DictationMode;
+  defaultItalic: boolean;
+  // bullet shapes — chosen per level (organ / finding / subpoint) in Settings
+  organBullet: BulletShape;
+  findingBullet: BulletShape;
+  subpointBullet: BulletShape;
+  // id of the active List Style gallery preset (the bullet hierarchy applied via
+  // the editor's Bullets picker). Undefined = custom / no preset selected.
+  listPreset?: string;
+}
+
+// ---- AI structuring result (§12) ---------------------------
+
+export interface StructureResult {
+  sectionId?: string;
+  sectionName?: string;
+  kind: SectionKind;
+  region: string; // '' for prose & flat findings
+  findingId?: string; // id of the existing finding (bullet) to UPDATE; '' = new
+  subpointId?: string; // id of an existing subpoint/parameter to UPDATE in place; '' = none
+  text: string;
+  impression?: string;
+  abnormal: boolean;
+}
+
+// ---- Auth / patients / integrations ------------------------
+
+export interface User {
+  id: string;
+  email: string;
+  name?: string;
+  role?: string;
+}
+
+export type PatientSource = "integration" | "local";
+
+export interface Patient {
+  id: string;
+  mrn: string;
+  name: string;
+  dob?: string;
+  sex?: string;
+  accession?: string;
+  studyDescription?: string;
+  modality?: string;
+  status?: string;
+  source: PatientSource;
+}
+
+export type IntegrationType = "fhir" | "hl7" | "dicom" | "generic";
+export type IntegrationStatus = "disconnected" | "connected" | "error";
+
+export interface Integration {
+  id: string;
+  type: IntegrationType;
+  name: string;
+  status: IntegrationStatus;
+  config: Record<string, string>;
+  enabled: boolean;
+  lastSyncAt?: string;
+}
