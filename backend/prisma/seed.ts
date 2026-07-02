@@ -155,10 +155,10 @@ async function seedAdmin() {
 
 async function seedTemplates() {
   for (const t of TEMPLATES) {
+    // Non-destructive: seed templates are created once and never overwritten,
+    // so operator/user edits to them survive redeploys.
     const existing = await prisma.template.findUnique({ where: { slug: t.slug } });
-    if (existing) {
-      await prisma.template.delete({ where: { id: existing.id } });
-    }
+    if (existing) continue;
     await prisma.template.create({
       data: {
         slug: t.slug,
