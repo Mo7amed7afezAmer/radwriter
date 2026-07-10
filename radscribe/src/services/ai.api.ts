@@ -12,6 +12,7 @@ import type { DictationMode, ReportSection, StructureResult } from "@/types";
 const MODE_ENUM: Record<DictationMode, string> = {
   verbatim: "VERBATIM",
   concise: "CONCISE",
+  academic: "ACADEMIC",
 };
 
 export interface CurrentFindingDescriptor {

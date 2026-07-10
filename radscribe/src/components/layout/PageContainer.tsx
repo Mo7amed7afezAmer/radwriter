@@ -1,12 +1,32 @@
+// "use client";
+
+// import type { ReactNode } from "react";
+
+// // Scrolling page wrapper for the non-workspace pages.
+// export default function PageContainer({ children }: { children: ReactNode }) {
+//   return (
+//     <div className="h-screen overflow-auto" style={{ background: "var(--page)", borderTopLeftRadius: "25px" }}>
+//       <div className="mx-auto max-w-5xl px-8 py-8">{children}</div>
+//     </div>
+//   );
+// }
 "use client";
 
 import type { ReactNode } from "react";
 
-// Scrolling page wrapper for the non-workspace pages.
-export default function PageContainer({ children }: { children: ReactNode }) {
+export default function PageContainer({
+  children,
+}: {
+  children: ReactNode;
+}) {
   return (
-    <div className="h-screen overflow-auto" style={{ background: "var(--canvas)" }}>
-      <div className="mx-auto max-w-5xl px-8 py-8">{children}</div>
-    </div>
+    <main
+      className="h-screen overflow-y-auto bg-[var(--page)]"
+      style={{ borderTopLeftRadius: 24 }}
+    >
+      <div className="mx-auto w-full max-w-7xl px-2 py-2">
+        {children}
+      </div>
+    </main>
   );
 }

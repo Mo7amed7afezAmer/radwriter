@@ -5,6 +5,10 @@ MySQL on an internal-only network, nightly backups. One domain: the app at
 `https://<domain>`, the API proxied at `https://<domain>/api` (same origin —
 no CORS exposure).
 
+> Deploying on **Google Cloud**? Follow the step-by-step guide in
+> [GOOGLE-CLOUD-DEPLOY.md](GOOGLE-CLOUD-DEPLOY.md) — it covers the VM,
+> firewall, DNS, and offsite backups; then this runbook applies for day-2 ops.
+
 ## 1. Provision
 
 - Any Docker-capable VPS (2 vCPU / 4 GB is comfortable). Install Docker Engine

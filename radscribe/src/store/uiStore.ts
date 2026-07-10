@@ -11,6 +11,13 @@ interface UiState {
   theme: Theme;
   sidebarExpanded: boolean;
   workflow: DictationWorkflow;
+  settingsOpen: boolean;
+  // Push-to-talk: KeyboardEvent.key values that HOLD to dictate. Both the
+  // keyboard (Ctrl) and an external physical button that emulates a keyboard
+  // key land here — they are indistinguishable to the browser and drive the
+  // same mic state. Device-local (localStorage), not synced, since the pedal
+  // is tied to this laptop.
+  pttBindings: string[];
   toast: string | null;
   _toastTimer: ReturnType<typeof setTimeout> | null;
 
@@ -19,11 +26,17 @@ interface UiState {
   setTheme: (t: Theme) => void;
   toggleSidebar: () => void;
   setWorkflow: (w: DictationWorkflow) => void;
+  openSettings: () => void;
+  closeSettings: () => void;
+  addPttBinding: (key: string) => void;
+  removePttBinding: (key: string) => void;
   notify: (msg: string) => void;
 }
 
 const THEME_KEY = "radscribe-theme";
 const WORKFLOW_KEY = "radscribe-workflow";
+const PTT_KEY = "radscribe-ptt-bindings";
+const DEFAULT_PTT: string[] = ["Control"];
 
 function applyTheme(theme: Theme) {
   if (typeof document === "undefined") return;
@@ -35,6 +48,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   theme: "light",
   sidebarExpanded: false, // collapsed/compact by default (§4, §5)
   workflow: "instant",
+  settingsOpen: false,
+  pttBindings: DEFAULT_PTT,
   toast: null,
   _toastTimer: null,
 
@@ -47,8 +62,20 @@ export const useUiStore = create<UiState>((set, get) => ({
     // any legacy value (old ptt/live/ambient modes) maps to "instant"
     const workflow: DictationWorkflow =
       window.localStorage.getItem(WORKFLOW_KEY) === "review" ? "review" : "instant";
+    let pttBindings = DEFAULT_PTT;
+    try {
+      const raw = window.localStorage.getItem(PTT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.every((k) => typeof k === "string")) {
+          pttBindings = parsed;
+        }
+      }
+    } catch {
+      // corrupt value → fall back to the default binding
+    }
     applyTheme(theme);
-    set({ theme, workflow, mounted: true });
+    set({ theme, workflow, pttBindings, mounted: true });
   },
 
   toggleTheme: () => {
@@ -66,9 +93,27 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   toggleSidebar: () => set((s) => ({ sidebarExpanded: !s.sidebarExpanded })),
 
+  openSettings: () => set({ settingsOpen: true }),
+  closeSettings: () => set({ settingsOpen: false }),
+
   setWorkflow: (w) => {
     window.localStorage.setItem(WORKFLOW_KEY, w);
     set({ workflow: w });
+  },
+
+  addPttBinding: (key) => {
+    if (!key) return;
+    const next = get().pttBindings.includes(key)
+      ? get().pttBindings
+      : [...get().pttBindings, key];
+    window.localStorage.setItem(PTT_KEY, JSON.stringify(next));
+    set({ pttBindings: next });
+  },
+
+  removePttBinding: (key) => {
+    const next = get().pttBindings.filter((k) => k !== key);
+    window.localStorage.setItem(PTT_KEY, JSON.stringify(next));
+    set({ pttBindings: next });
   },
 
   notify: (msg) => {

@@ -1,21 +1,11 @@
 "use client";
 
 import { useRef, useState } from "react";
-import {
-  AudioLines,
-  Plus,
-  Check,
-  Quote,
-  Minimize2,
-  Keyboard,
-  Zap,
-  ClipboardCheck,
-  CornerDownRight,
-} from "lucide-react";
+import { Check, Keyboard, CornerDownRight } from "lucide-react";
 import MicrophoneButton, { type MicPhase } from "./MicrophoneButton";
 import AudioWave from "./AudioWave";
-import VoiceCommands from "./VoiceCommands";
 import TemplateSelector from "@/components/templates/TemplateSelector";
+import { usePushToTalk } from "@/hooks/usePushToTalk";
 import { startRecording, type Recording } from "@/utils/audio";
 import { aiApi } from "@/services/ai.api";
 import { useReportStore } from "@/store/reportStore";
@@ -24,21 +14,54 @@ import { NetworkError } from "@/lib/api/client";
 import { htmlToText } from "@/lib/utils";
 import type { DictationMode } from "@/types";
 
-const STYLE_MODES: { id: DictationMode; label: string; icon: typeof Quote; desc: string }[] = [
-  { id: "verbatim", label: "Verbatim", icon: Quote, desc: "Keep my words — fix grammar & punctuation only" },
-  { id: "concise", label: "Concise", icon: Minimize2, desc: "Short, standard radiology phrasing" },
+const STYLE_MODES: { id: DictationMode; label: string; desc: string }[] = [
+  { id: "verbatim", label: "Verbatim", desc: "Keep my words — fix grammar & punctuation only" },
+  { id: "concise", label: "Concise", desc: "Short, standard radiology phrasing" },
+  { id: "academic", label: "Academic", desc: "Formal teaching style" },
 ];
 
-const WORKFLOWS: { id: DictationWorkflow; label: string; icon: typeof Zap }[] = [
-  { id: "instant", label: "Instant", icon: Zap },
-  { id: "review", label: "Review", icon: ClipboardCheck },
+const WORKFLOWS: { id: DictationWorkflow; label: string }[] = [
+  { id: "instant", label: "Instant" },
+  { id: "review", label: "Review" },
 ];
+
+// Minimal text-only segmented control shared by the Workflow and Style rows.
+function Segmented<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: { id: T; label: string }[];
+  value: T;
+  onChange: (id: T) => void;
+}) {
+  return (
+    <div className="flex rounded-full p-0.5" style={{ background: "var(--panel-2)" }}>
+      {options.map((o) => {
+        const active = value === o.id;
+        return (
+          <button
+            key={o.id}
+            onClick={() => onChange(o.id)}
+            className="flex-1 rounded-full py-1.5 text-[12px] font-medium transition"
+            style={
+              active
+                ? { background: "var(--panel)", color: "var(--text)", boxShadow: "var(--shadow-float)" }
+                : { color: "var(--text-muted)" }
+            }
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export default function DictationPanel() {
   const mode = useReportStore((s) => s.mode);
   const setMode = useReportStore((s) => s.setMode);
   const insertStructured = useReportStore((s) => s.insertStructured);
-  const newReport = useReportStore((s) => s.newReport);
 
   const workflow = useUiStore((s) => s.workflow);
   const setWorkflow = useUiStore((s) => s.setWorkflow);
@@ -54,22 +77,13 @@ export default function DictationPanel() {
   const [reviewText, setReviewText] = useState("");
   const [applying, setApplying] = useState(false);
   const recRef = useRef<Recording | null>(null);
-
-  const reset = () => {
-    recRef.current?.cancel();
-    recRef.current = null;
-    setPhase("idle");
-    setTranscript("");
-    setResult("");
-    setReviewText("");
-    setApplying(false);
-  };
-
-  const onNew = () => {
-    reset();
-    newReport();
-    notify("New report started");
-  };
+  // Latest phase, readable synchronously from the push-to-talk callbacks.
+  const phaseRef = useRef<MicPhase>(phase);
+  phaseRef.current = phase;
+  // Bumped on every stop/cancel/reset so an in-flight startRecording() (mic
+  // permission still resolving) knows it was superseded and discards itself —
+  // prevents a fast key tap from leaving the mic stuck open.
+  const sessionRef = useRef(0);
 
   const runStructure = async (text: string) => {
     setPhase("processing");
@@ -99,59 +113,103 @@ export default function DictationPanel() {
     }
   };
 
-  const onMic = async () => {
-    if (phase === "listening") {
-      // stop & process
-      const rec = recRef.current;
-      recRef.current = null;
-      setPhase("processing");
-      try {
-        const out = await rec?.stop();
-        if (!out) {
-          notify("No speech detected");
-          setPhase("idle");
-          return;
-        }
-        const text = await aiApi.transcribe(out.base64, out.mimeType);
-        if (!text.trim()) {
-          notify("No speech detected");
-          setPhase("idle");
-          return;
-        }
-        if (workflow === "review") {
-          // collect in the review box; structure + insert happens on Apply
-          setReviewText((prev) => (prev ? `${prev.trim()} ${text.trim()}` : text.trim()));
-          setPhase("idle");
-          notify("Added to review — edit or dictate more, then Apply");
-          return;
-        }
-        setTranscript(text);
-        await runStructure(text);
-      } catch (err) {
-        if (err instanceof NetworkError) {
-          notify("AI backend offline — use “Type instead” below");
-          setShowType(true);
-        } else {
-          const msg = err instanceof Error ? err.message : "";
-          notify(msg ? `Transcription failed: ${msg.slice(0, 60)}` : "Transcription failed");
-          setShowType(true);
-        }
-        setPhase("idle");
-      }
-      return;
-    }
-    if (phase === "processing") return;
-    // start
+  // Begin recording. Async (mic permission) so it may be superseded by a stop/
+  // cancel before it resolves — the session token guards that race. Startable
+  // from "idle" AND "done" (a previous take's result still on screen); only an
+  // in-flight "listening"/"processing" take blocks a new one.
+  const startDictation = async () => {
+    if (phaseRef.current === "listening" || phaseRef.current === "processing") return;
+    const session = ++sessionRef.current;
+    let rec: Recording;
     try {
-      recRef.current = await startRecording();
-      setTranscript("");
-      setResult("");
-      setPhase("listening");
+      rec = await startRecording();
     } catch {
       notify("Microphone access denied");
       setPhase("idle");
+      return;
+    }
+    if (sessionRef.current !== session) {
+      // stopped/cancelled while getUserMedia was resolving — throw the take away
+      rec.cancel();
+      return;
+    }
+    recRef.current = rec;
+    setTranscript("");
+    setResult("");
+    setPhase("listening");
+  };
+
+  // Stop recording and run the transcription → (structure | review) pipeline.
+  const stopDictation = async () => {
+    if (phaseRef.current !== "listening") {
+      // released before the recording spun up → discard the in-flight start
+      sessionRef.current++;
+      return;
+    }
+    const rec = recRef.current;
+    recRef.current = null;
+    setPhase("processing");
+    try {
+      const out = await rec?.stop();
+      if (!out) {
+        notify("No speech detected");
+        setPhase("idle");
+        return;
+      }
+      const text = await aiApi.transcribe(out.base64, out.mimeType);
+      if (!text.trim()) {
+        notify("No speech detected");
+        setPhase("idle");
+        return;
+      }
+      if (workflow === "review") {
+        // collect in the review box; structure + insert happens on Apply
+        setReviewText((prev) => (prev ? `${prev.trim()} ${text.trim()}` : text.trim()));
+        setPhase("idle");
+        notify("Added to review — edit or dictate more, then Apply");
+        return;
+      }
+      setTranscript(text);
+      await runStructure(text);
+    } catch (err) {
+      if (err instanceof NetworkError) {
+        notify("AI backend offline — use “Type instead” below");
+        setShowType(true);
+      } else {
+        const msg = err instanceof Error ? err.message : "";
+        notify(msg ? `Transcription failed: ${msg.slice(0, 60)}` : "Transcription failed");
+        setShowType(true);
+      }
+      setPhase("idle");
     }
   };
+
+  // Abandon the current take without transcribing (chord/shortcut or lost focus).
+  const cancelDictation = () => {
+    sessionRef.current++;
+    recRef.current?.cancel();
+    recRef.current = null;
+    if (phaseRef.current === "listening") setPhase("idle");
+  };
+
+  // On-screen button stays a tap-to-toggle; the physical triggers below hold.
+  const onMic = () => {
+    if (phase === "listening") stopDictation();
+    else if (phase !== "processing") startDictation();
+  };
+
+  // Push-to-talk: HOLD Ctrl (keyboard) or the bound external button to dictate.
+  // Both are keyboard events to the browser, so they drive the same mic state.
+  // Disabled while Settings is open so key-capture there can't trip the mic.
+  // Store state is read transiently (getState) per key event so this panel
+  // doesn't re-render when settings open/close or bindings change.
+  usePushToTalk({
+    getBindings: () => useUiStore.getState().pttBindings,
+    isEnabled: () => !useUiStore.getState().settingsOpen,
+    onStart: startDictation,
+    onStop: stopDictation,
+    onCancel: cancelDictation,
+  });
 
   const onApplyReview = async () => {
     const text = reviewText.trim();
@@ -176,66 +234,25 @@ export default function DictationPanel() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* 1. Header row */}
-      <div className="-mt-1 flex items-center gap-2 px-1 pb-3">
-        <span
-          className="grid h-8 w-8 place-items-center rounded-lg"
-          style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-        >
-          <AudioLines size={17} />
-        </span>
-        <h2 className="text-[16px] font-semibold" style={{ color: "var(--text)" }}>
-          Scribe
-        </h2>
-        <button
-          type="button"
-          onClick={onNew}
-          className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[13px] transition hover:bg-[var(--hover)]"
-          style={{ color: "var(--text)" }}
-        >
-          <Plus size={15} /> New
-        </button>
+      {/* Template label + selector */}
+      <div
+        className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-[0.08em]"
+        style={{ color: "var(--text-subtle)" }}
+      >
+        Template
       </div>
-
-      {/* 2. Template selector */}
       <TemplateSelector />
 
-      {/* workflow toggle: Instant (auto-insert) · Review (apply manually) */}
-      <div className="mt-4 flex rounded-xl p-0.5" style={{ background: "var(--canvas)" }}>
-        {WORKFLOWS.map((w) => {
-          const Icon = w.icon;
-          const active = workflow === w.id;
-          return (
-            <button
-              key={w.id}
-              onClick={() => setWorkflow(w.id)}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-[12px] font-medium transition"
-              style={
-                active
-                  ? { background: "var(--panel)", color: "var(--text)", boxShadow: "var(--shadow-float)" }
-                  : { color: "var(--text-muted)" }
-              }
-            >
-              <Icon size={13} style={{ color: active ? "var(--accent)" : "var(--text-muted)" }} />
-              {w.label}
-            </button>
-          );
-        })}
-      </div>
-      <p className="mt-1.5 px-1 text-[11px]" style={{ color: "var(--text-subtle)" }}>
-        {review
-          ? "Dictation collects below — review it, then Apply to insert"
-          : "Dictation is structured and inserted automatically"}
-      </p>
-
-      {/* 3. Hero mic + status */}
-      <div className="mt-2 flex flex-col items-center">
-        <div className="mt-4">
-          <MicrophoneButton phase={phase} onClick={onMic} />
-        </div>
-        <div className="mt-1 flex h-6 items-center gap-2 text-[12px]">
+      {/* Hero mic + status */}
+      <div className="mt-14 flex flex-col items-center gap-4">
+        <MicrophoneButton phase={phase} onClick={onMic} />
+        <div className="mt-4 flex h-6 items-center gap-2 text-[12px]">
           {phase === "idle" && (
-            <span style={{ color: "var(--text-subtle)" }}>Tap to dictate your findings</span>
+            <span style={{ color: "var(--text-subtle)" }}>
+              {review
+                ? "Tap or hold to dictate — collects below for review"
+                : "Tap, or hold Control to talk"}
+            </span>
           )}
           {phase === "listening" && (
             <span className="flex items-center gap-2 uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>
@@ -257,21 +274,33 @@ export default function DictationPanel() {
             </span>
           )}
         </div>
-        {!review && (
-          <button
-            onClick={() => setShowType((v) => !v)}
-            className="mt-1 inline-flex items-center gap-1 text-[11px]"
-            style={{ color: "var(--text-subtle)" }}
-          >
-            <Keyboard size={12} /> Type instead
-          </button>
-        )}
       </div>
+
+      {/* Workflow toggle: Instant (auto-insert) · Review (apply manually) */}
+      <div className="mt-6">
+        <Segmented options={WORKFLOWS} value={workflow} onChange={setWorkflow} />
+      </div>
+
+      {/* Style toggle: Verbatim · Concise · Academic */}
+      <div className="mt-2">
+        <Segmented options={STYLE_MODES} value={mode} onChange={setMode} />
+      </div>
+
+      {/* Type instead */}
+      {!review && (
+        <button
+          onClick={() => setShowType((v) => !v)}
+          className="mt-4 inline-flex items-center justify-center gap-1 self-center text-[11px]"
+          style={{ color: "var(--text-subtle)" }}
+        >
+          <Keyboard size={12} /> Type instead
+        </button>
+      )}
 
       {/* Review box: the transcript collects here until Apply */}
       {review && (
-        <div className="animate-in mt-3 rounded-xl p-2" style={{ background: "var(--canvas)" }}>
-          <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-subtle)" }}>
+        <div className="animate-in mt-3 rounded-2xl p-2.5" style={{ background: "var(--panel)", boxShadow: "var(--shadow-float)" }}>
+          <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--text-subtle)" }}>
             Review
           </div>
           <textarea
@@ -307,7 +336,7 @@ export default function DictationPanel() {
 
       {/* typed fallback (instant workflow) */}
       {showType && !review && (
-        <div className="animate-in mt-3 rounded-xl p-2" style={{ background: "var(--canvas)" }}>
+        <div className="animate-in mt-3 rounded-2xl p-2.5" style={{ background: "var(--panel)", boxShadow: "var(--shadow-float)" }}>
           <textarea
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
@@ -328,54 +357,19 @@ export default function DictationPanel() {
         </div>
       )}
 
-      {/* 4. Structuring segmented control */}
-      <div className="mt-5">
-        <div className="mb-1.5 text-[12px] font-medium" style={{ color: "var(--text-muted)" }}>
-          Structuring
-        </div>
-        <div className="flex gap-1 rounded-xl p-1" style={{ background: "var(--canvas)" }}>
-          {STYLE_MODES.map((m) => {
-            const Icon = m.icon;
-            const active = mode === m.id;
-            return (
-              <button
-                key={m.id}
-                onClick={() => setMode(m.id)}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-[12px] font-medium transition"
-                style={
-                  active
-                    ? { background: "var(--panel)", color: "var(--text)", boxShadow: "var(--shadow-float)" }
-                    : { color: "var(--text-muted)" }
-                }
-              >
-                <Icon size={14} style={{ color: active ? "var(--accent)" : "var(--text-muted)" }} />
-                {m.label}
-              </button>
-            );
-          })}
-        </div>
-        <p className="mt-1.5 px-1 text-[11px]" style={{ color: "var(--text-subtle)" }}>
-          {activeStyle.desc}
-        </p>
-      </div>
-
-      {/* 5. Transcript / result card */}
+      {/* Transcript / result card */}
       {((phase === "processing" && transcript) || (phase === "done" && result)) && (
         <div
-          className="animate-in mt-4 rounded-xl p-3 text-[12px] leading-relaxed"
-          style={{ background: "var(--canvas)", color: "var(--text-muted)" }}
+          className="animate-in mt-4 rounded-2xl p-3 text-[12px] leading-relaxed"
+          style={{ background: "var(--panel)", boxShadow: "var(--shadow-float)", color: "var(--text-muted)" }}
         >
-          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-subtle)" }}>
+          <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--text-subtle)" }}>
             {phase === "done" ? "Structured" : "Transcript"}
           </div>
           <div className="whitespace-pre-wrap">{phase === "done" ? result : transcript}</div>
         </div>
       )}
 
-      {/* 6. Voice commands */}
-      <div className="mt-auto pt-4">
-        <VoiceCommands />
-      </div>
     </div>
   );
 }

@@ -7,6 +7,10 @@ export default () => ({
     accessTtl: process.env.JWT_ACCESS_TTL || "15m",
     refreshTtl: process.env.JWT_REFRESH_TTL || "7d",
   },
+  google: {
+    // OAuth client id used to verify Google Sign-In ID tokens (empty = disabled)
+    clientId: process.env.GOOGLE_CLIENT_ID || "",
+  },
   throttle: {
     ttl: parseInt(process.env.THROTTLE_TTL || "60", 10),
     limit: parseInt(process.env.THROTTLE_LIMIT || "120", 10),

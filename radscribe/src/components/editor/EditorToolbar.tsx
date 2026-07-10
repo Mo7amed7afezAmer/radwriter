@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   Undo2,
   Redo2,
@@ -15,6 +15,7 @@ import {
   Download,
   Send,
   CircleCheck,
+  ChevronDown,
 } from "lucide-react";
 import { useEditorRegistry } from "./editor-context";
 import ListStylePicker from "./ListStylePicker";
@@ -32,6 +33,80 @@ const SIZES = [12, 13, 14, 15, 16, 18, 20];
 
 function Sep() {
   return <span className="mx-1 h-5 w-px self-center" style={{ background: "var(--ring)" }} />;
+}
+
+// Custom dropdown replacing the native <select>: same floating-panel look as
+// the template selector (rounded card, hover rows, check on the active value).
+function ToolbarSelect<T extends string | number>({
+  value,
+  options,
+  onChange,
+  title,
+  className,
+  optionStyle,
+}: {
+  value: T;
+  options: readonly T[];
+  onChange: (v: T) => void;
+  title: string;
+  className?: string;
+  optionStyle?: (v: T) => CSSProperties;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()} // keep editor selection
+        onClick={() => setOpen((v) => !v)}
+        title={title}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className={cn(
+          "flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13px] transition",
+          open ? "bg-[var(--active)]" : "bg-[var(--panel-2)] hover:bg-[var(--hover)]",
+          className
+        )}
+        style={{ color: "var(--text)" }}
+      >
+        <span className="truncate">{value}</span>
+        <ChevronDown
+          size={12}
+          style={{ color: "var(--text-muted)" }}
+          className={cn("shrink-0 transition-transform", open && "rotate-180")}
+        />
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+          <div
+            role="listbox"
+            className="animate-in absolute left-0 z-20 mt-1.5 max-h-72 min-w-full overflow-auto rounded-2xl p-1.5"
+            style={{ background: "var(--panel)", boxShadow: "var(--shadow-pop)" }}
+          >
+            {options.map((opt) => (
+              <button
+                key={String(opt)}
+                type="button"
+                role="option"
+                aria-selected={opt === value}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onChange(opt);
+                  setOpen(false);
+                }}
+                className="flex w-full items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-[var(--hover)]"
+                style={{ color: "var(--text)", ...optionStyle?.(opt) }}
+              >
+                <span className="flex-1">{opt}</span>
+                {opt === value && <Check size={14} style={{ color: "var(--accent)" }} />}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
 }
 
 function FinishOption({
@@ -117,14 +192,42 @@ export default function EditorToolbar() {
 
   const hasFinding = !!registry.activeFindingId && !!registry.activeSectionId;
 
+  // ---- undo / redo ----
+  // Prose (TipTap) keeps its own history; everything else — findings edits,
+  // Box around text, add/delete finding, dictation inserts — goes through the
+  // report store's snapshot history so the toolbar can reverse ANY recent action.
+  const doUndo = () => {
+    if (registry.mode === "tiptap" && registry.active) {
+      registry.active.chain().focus().undo().run();
+      return;
+    }
+    if (useReportStore.getState().past.length) {
+      // blur the active finding so the store change re-renders it
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      useReportStore.getState().undoReport();
+      return;
+    }
+    document.execCommand("undo");
+  };
+  const doRedo = () => {
+    if (registry.mode === "tiptap" && registry.active) {
+      registry.active.chain().focus().redo().run();
+      return;
+    }
+    if (useReportStore.getState().future.length) {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      useReportStore.getState().redoReport();
+      return;
+    }
+    document.execCommand("redo");
+  };
+
   // ---- formatting dispatchers (dual routing §10) ----
   const fmt = (cmd: string) =>
     registry.format({
       tiptap: (e) => {
         const c = e.chain().focus();
         switch (cmd) {
-          case "undo": c.undo().run(); break;
-          case "redo": c.redo().run(); break;
           case "bold": c.toggleBold().run(); break;
           case "italic": c.toggleItalic().run(); break;
           case "underline": c.toggleUnderline().run(); break;
@@ -135,8 +238,6 @@ export default function EditorToolbar() {
       },
       native: () => {
         switch (cmd) {
-          case "undo": document.execCommand("undo"); break;
-          case "redo": document.execCommand("redo"); break;
           case "bold": document.execCommand("bold"); break;
           case "italic": document.execCommand("italic"); break;
           case "underline": document.execCommand("underline"); break;
@@ -150,12 +251,23 @@ export default function EditorToolbar() {
   const boxNative = () => {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
-    // Find the finding's contentEditable host that holds the caret/selection.
-    let node: Node | null = sel.anchorNode;
-    while (node && !(node instanceof HTMLElement && node.isContentEditable)) {
-      node = node.parentNode;
+    // Find the finding's contentEditable HOST (the element carrying the
+    // contenteditable attribute). Walking up to the first isContentEditable
+    // element is NOT enough: children of an editable (e.g. the bullet's
+    // font-size <span>) report isContentEditable too — boxing one of those
+    // wrapped just the bullet when the selection started on it.
+    let el: HTMLElement | null =
+      sel.anchorNode instanceof HTMLElement
+        ? sel.anchorNode
+        : (sel.anchorNode?.parentElement ?? null);
+    let host: HTMLElement | null = null;
+    while (el) {
+      if (el.isContentEditable && (!el.parentElement || !el.parentElement.isContentEditable)) {
+        host = el;
+        break;
+      }
+      el = el.parentElement;
     }
-    const host = node as HTMLElement | null;
     if (!host) return;
 
     // Toggle: if the whole content is already a single box, unwrap it.
@@ -288,39 +400,28 @@ export default function EditorToolbar() {
 
       {/* ---- Formatting toolbar (exact tool set §10) ---- */}
       <div className="flex flex-wrap items-center gap-0.5 px-3 pb-2">
-        <ToolBtn onClick={() => fmt("undo")} title="Undo">
+        <ToolBtn onClick={doUndo} title="Undo">
           <Undo2 size={16} />
         </ToolBtn>
-        <ToolBtn onClick={() => fmt("redo")} title="Redo">
+        <ToolBtn onClick={doRedo} title="Redo">
           <Redo2 size={16} />
         </ToolBtn>
         <Sep />
-        <select
+        <ToolbarSelect
           value={settings.fontFamily}
-          onChange={(e) => patchSettings({ fontFamily: e.target.value })}
-          className="h-8 rounded-lg bg-transparent px-2 text-[13px]"
-          style={{ color: "var(--text)" }}
+          options={FONTS}
+          onChange={(f) => patchSettings({ fontFamily: f })}
           title="Font"
-        >
-          {FONTS.map((f) => (
-            <option key={f} value={f}>
-              {f}
-            </option>
-          ))}
-        </select>
-        <select
+          className="w-[130px]"
+          optionStyle={(f) => ({ fontFamily: f === "System" ? "system-ui" : f })}
+        />
+        <ToolbarSelect
           value={settings.fontSize}
-          onChange={(e) => patchSettings({ fontSize: Number(e.target.value) })}
-          className="h-8 rounded-lg bg-transparent px-2 text-[13px]"
-          style={{ color: "var(--text)" }}
+          options={SIZES}
+          onChange={(s) => patchSettings({ fontSize: s })}
           title="Size"
-        >
-          {SIZES.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
+          className="w-[56px]"
+        />
         <Sep />
         <ToolBtn onClick={() => fmt("bold")} title="Bold">
           <Bold size={16} />
@@ -332,13 +433,13 @@ export default function EditorToolbar() {
           <Underline size={16} />
         </ToolBtn>
         <Sep />
-        {/* Bullets → opens the Word-style list-style gallery (bullet hierarchies) */}
+        {/* Bullets → Word-style toggle + bullet library (literal glyphs, not a <ul>) */}
+        <InsertBulletButton />
+        {/* List style → the gallery of bullet hierarchies (organ → finding → parameter) */}
         <ListStylePicker />
         <ToolBtn onClick={() => fmt("ordered")} title="Numbered list">
           <ListOrdered size={16} />
         </ToolBtn>
-        {/* Insert Bullet → drops a literal, editable bullet glyph (not a list) */}
-        <InsertBulletButton />
         <Sep />
         {/* Attach image to finding */}
         <ToolBtn

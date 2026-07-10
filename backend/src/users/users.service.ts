@@ -17,6 +17,8 @@ const USER_SELECT = {
   name: true,
   active: true,
   mustChangePassword: true,
+  accountType: true,
+  organizationName: true,
   createdAt: true,
   roles: { select: { role: { select: { name: true } } } },
 } as const;

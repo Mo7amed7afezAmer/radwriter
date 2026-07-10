@@ -2,6 +2,7 @@ import type { ReportSection, Finding, Patient, ReportSettings, ListStyle } from 
 import { htmlToText } from "@/lib/utils";
 import { bulletGlyph, bulletScale, listMarker } from "@/lib/bullets";
 import type { BulletShape } from "@/lib/bullets";
+import { unwrapTextBox, wrapTextBox } from "@/lib/text-box";
 
 // ============================================================
 // report-format (§10, §18) — renders the dynamic section list to HTML (for .doc
@@ -44,19 +45,19 @@ function styleMarkerHtml(style: ListStyle, index: number): string {
   return sc !== 1 ? `<span style="font-size:${sc}em">${m}</span>` : m;
 }
 
-// A finding's attached images, floated to the right of the finding so the report
-// text wraps to their left — the same layout as the editor's side rail. Returns
-// "" when the finding has no images (so the normal single-column flow is kept).
+// A finding's attached images as a stacked column. Rendered in the RIGHT cell
+// of a two-column table beside the finding text (Word ignores CSS floats on
+// divs, so a table is the only layout it honors reliably — matching the
+// conventional report look with the key image alongside the findings).
 function findingImagesHtml(f: Finding): string {
   const imgs = (f.images || []).filter((im) => im.src);
   if (imgs.length === 0) return "";
-  const items = imgs
+  return imgs
     .map(
       (im) =>
-        `<img src="${im.src}" alt="finding image" style="display:block;width:100%;height:auto;border:1px solid #ccc;margin-bottom:6px" />`
+        `<img src="${im.src}" width="170" alt="finding image" style="display:block;width:170px;height:auto;border:2px solid #111;margin:0 0 8px" />`
     )
     .join("");
-  return `<div style="float:right;width:170px;margin:2px 0 6px 14px">${items}</div>`;
 }
 
 function findingToHtml(
@@ -77,6 +78,11 @@ function findingToHtml(
   const itemHtml = (text: string, score?: string) =>
     `${text}${score ? ` <em>[${score}]</em>` : ""}`;
 
+  // A boxed finding stores the text-box INSIDE the item text; hoist it so the
+  // border wraps the whole line (bullet + organ + text) — same as the editor.
+  const boxLine = (lineHtml: string, boxedInner: string | null) =>
+    boxedInner !== null ? wrapTextBox(lineHtml) : lineHtml;
+
   const subs = (f.subpoints || []).filter((sp) => sp.text);
   const subHtml = subs
     .map((sp) => `<div style="${HANG_NESTED}">${subG}${GAP}${sp.text}</div>`)
@@ -86,13 +92,16 @@ function findingToHtml(
   // indent=false → flat findings (use the per-section style marker).
   const findingBullets = (indent: boolean) =>
     f.items
-      .map(
-        (it) =>
+      .map((it) => {
+        const boxed = unwrapTextBox(it.text);
+        return boxLine(
           `<div style="${indent ? HANG_NESTED : HANG}">${indent ? findG : flatG}${GAP}${itemHtml(
-            it.text,
+            boxed ?? it.text,
             it.score
-          )}</div>`
-      )
+          )}</div>`,
+          boxed
+        );
+      })
       .join("");
 
   let body: string;
@@ -100,10 +109,14 @@ function findingToHtml(
     // single finding → organ and finding share one line (glyph outside the
     // <strong> so the bullet isn't bold — matches the editor)
     if (f.items.length === 1) {
-      body = `<div style="${HANG}">${organG}${GAP}<strong>${escapeText(f.region)}:</strong> ${itemHtml(
-        f.items[0].text,
-        f.items[0].score
-      )}${headScore}</div>${subHtml}`;
+      const boxed = unwrapTextBox(f.items[0].text);
+      body = `${boxLine(
+        `<div style="${HANG}">${organG}${GAP}<strong>${escapeText(f.region)}:</strong> ${itemHtml(
+          boxed ?? f.items[0].text,
+          f.items[0].score
+        )}${headScore}</div>`,
+        boxed
+      )}${subHtml}`;
     } else {
       // multiple findings → organ headline + one bullet per finding
       body = `<div style="${HANG}">${organG}${GAP}<strong>${escapeText(
@@ -115,11 +128,15 @@ function findingToHtml(
     body = `${findingBullets(false)}${subHtml}`;
   }
 
-  // Attach images beside the finding (floated right). The wrapper clears the
-  // float so a finding's image never spills into the next finding.
+  // Attach images BESIDE the finding: text in the left cell, image column in
+  // the right cell — survives the Word HTML import (floats do not).
   const imgHtml = findingImagesHtml(f);
   if (!imgHtml) return body;
-  return `<div style="overflow:hidden">${imgHtml}${body}</div>`;
+  return (
+    `<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:2px 0">` +
+    `<tr><td valign="top">${body}</td>` +
+    `<td valign="top" width="184" style="width:184px;padding-left:14px">${imgHtml}</td></tr></table>`
+  );
 }
 
 // The exported .doc / clipboard HTML has no app stylesheet, so the "box around
@@ -187,6 +204,18 @@ export function buildPatientBlockHtml(patient?: Patient | null): string {
   return `<div style="margin:0 0 12px">${lines}</div>`;
 }
 
+// The radiologist's sign-off (Settings page) — BOLD at the end of the report,
+// one line per row of the signature text.
+export function buildSignatureHtml(settings: ReportSettings): string {
+  const sig = (settings.signature || "").trim();
+  if (!sig) return "";
+  const lines = sig
+    .split(/\r?\n/)
+    .map((l) => `<div style="font-weight:bold;margin:1px 0">${escapeText(l)}</div>`)
+    .join("");
+  return `<div style="margin-top:32px">${lines}</div>`;
+}
+
 export function reportToHtml(
   title: string,
   sections: ReportSection[],
@@ -205,6 +234,7 @@ export function reportToHtml(
   <h2 style="text-align:center;margin:0 0 4px">${escapeText(title)}</h2>
   <hr/>
   ${sectionsToHtml(sections, settings)}
+  ${buildSignatureHtml(settings)}
   </body></html>`;
 }
 
@@ -266,6 +296,11 @@ export function reportToPlainText(
       });
     }
     lines.push("");
+  }
+  const sig = (settings.signature || "").trim();
+  if (sig) {
+    lines.push("");
+    for (const l of sig.split(/\r?\n/)) lines.push(l);
   }
   return lines.join("\n").trim() + "\n";
 }

@@ -10,18 +10,20 @@ export default function ReportingWorkspace() {
   return (
     <div
       className="flex h-full min-h-0 overflow-hidden"
-      style={{ background: "var(--panel)" }}
     >
-      {/* Left: Scribe panel */}
-      <div className="w-[360px] shrink-0 overflow-auto p-4">
+      {/* Thin vertical divider */}
+      {/* <div className="w-px shrink-0" style={{ background: "var(--ring)" }} /> */}
+
+      {/* Left: Scribe panel — shares the sidebar's soft-beige / near-black canvas */}
+      <div className="w-[360px] shrink-0 overflow-auto p-4 border-l" style={{ background: "var(--canvas)", borderColor: "var(--ring)" }}>
         <DictationPanel />
       </div>
 
       {/* Thin vertical divider */}
-      <div className="w-px shrink-0" style={{ background: "var(--ring)" }} />
+      {/* <div className="w-px shrink-0" style={{ background: "var(--ring)" }} /> */}
 
-      {/* Right: Report editor (fills the remaining area) */}
-      <div className="min-w-0 flex-1">
+      {/* Right: Report editor (fills the remaining area) — white / gray */}
+      <div className="min-w-0 flex-1 pl-2" style={{ background: "var(--page)", borderTopLeftRadius: "25px" }}>
         <ReportEditor />
       </div>
     </div>

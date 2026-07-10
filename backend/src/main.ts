@@ -11,6 +11,16 @@ import { AllExceptionsFilter } from "./common/http-exception.filter";
 const isProd = process.env.NODE_ENV === "production";
 
 async function bootstrap() {
+  // Never run production on the dev-default fallbacks in configuration.ts.
+  if (isProd) {
+    const missing = ["JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET", "CREDENTIALS_KEY"].filter(
+      (name) => !process.env[name]
+    );
+    if (missing.length > 0) {
+      throw new Error(`Refusing to start in production without: ${missing.join(", ")}`);
+    }
+  }
+
   const app = await NestFactory.create(AppModule, { cors: false, bufferLogs: true });
 
   app.useLogger(app.get(Logger));
@@ -30,7 +40,11 @@ async function bootstrap() {
   app.use(urlencoded({ extended: true, limit: "1mb" }));
 
   app.enableCors({
-    origin: process.env.CORS_ORIGIN || "http://localhost:5173",
+    // comma-separated list, e.g. "http://localhost:5173,http://localhost:5175"
+    origin: (process.env.CORS_ORIGIN || "http://localhost:5173")
+      .split(",")
+      .map((o) => o.trim())
+      .filter(Boolean),
     credentials: true,
   });
 

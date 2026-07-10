@@ -64,6 +64,7 @@ const DEFAULT_SETTINGS: ReportSettings = {
   findingBullet: "dash",
   subpointBullet: "circle",
   listPreset: "disc-dash-circle",
+  signature: "",
 };
 
 function loadSettings(): ReportSettings {
@@ -75,8 +76,8 @@ function loadSettings(): ReportSettings {
       window.localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const merged = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-    // migrate the removed "academic" structuring mode → concise
-    if (merged.defaultMode !== "verbatim" && merged.defaultMode !== "concise") {
+    // guard against unknown persisted structuring modes
+    if (!["verbatim", "concise", "academic"].includes(merged.defaultMode)) {
       merged.defaultMode = "concise";
     }
     return merged;
@@ -240,6 +241,13 @@ interface ReportState {
   structured: boolean;
   reportNonce: number;
 
+  // report-level undo/redo — snapshots of `sections` taken before each finding /
+  // section mutation (prose typing is handled by TipTap's own history)
+  past: ReportSection[][];
+  future: ReportSection[][];
+  undoReport: () => void;
+  redoReport: () => void;
+
   // selectors
   getTemplate: (id?: string) => Template | undefined;
 
@@ -262,6 +270,7 @@ interface ReportState {
     html: string
   ) => void;
   addFindingItem: (sectionId: string, findingId: string) => void;
+  addFinding: (sectionId: string) => void;
   deleteFinding: (sectionId: string, findingId: string) => void;
   deleteFindingItem: (sectionId: string, findingId: string, itemId: string) => void;
   revertFinding: (sectionId: string, findingId: string) => void;
@@ -329,6 +338,34 @@ function updateFinding(
   );
 }
 
+// ---- Undo history ------------------------------------------------------------
+// Mutating actions spread `...snap(s, key)` into their update to record the
+// pre-change sections. Bursts with the same key (per-keystroke text commits)
+// within the window coalesce into ONE snapshot so undo steps feel like Word's.
+const HISTORY_LIMIT = 100;
+const COALESCE_MS = 800;
+let lastSnapKey = "";
+let lastSnapAt = 0;
+
+function resetSnapCoalescing() {
+  lastSnapKey = "";
+  lastSnapAt = 0;
+}
+
+function snap(
+  s: { past: ReportSection[][]; sections: ReportSection[] },
+  key: string
+): { past?: ReportSection[][]; future?: ReportSection[][] } {
+  const now = Date.now();
+  if (key === lastSnapKey && now - lastSnapAt < COALESCE_MS) {
+    lastSnapAt = now;
+    return {};
+  }
+  lastSnapKey = key;
+  lastSnapAt = now;
+  return { past: [...s.past.slice(-(HISTORY_LIMIT - 1)), s.sections], future: [] };
+}
+
 export const useReportStore = create<ReportState>((set, get) => {
   const initialTemplate = SEED_TEMPLATES[0];
   return {
@@ -340,6 +377,43 @@ export const useReportStore = create<ReportState>((set, get) => {
     settings: DEFAULT_SETTINGS,
     structured: false,
     reportNonce: 0,
+    past: [],
+    future: [],
+
+    undoReport: () =>
+      set((s) => {
+        const prev = s.past[s.past.length - 1];
+        if (!prev) return {};
+        resetSnapCoalescing();
+        // Prose html is owned by TipTap's own history — keep the CURRENT prose
+        // text and only restore findings/structure, then re-derive conclusions
+        // against the restored findings.
+        const curHtml = new Map(
+          s.sections.filter((x) => x.kind === "prose").map((x) => [x.id, x.html])
+        );
+        const restored = prev.map((sec) =>
+          sec.kind === "prose" && !sec.isConclusion && curHtml.has(sec.id)
+            ? { ...sec, html: curHtml.get(sec.id) }
+            : sec
+        );
+        return {
+          sections: reDeriveConclusions(restored),
+          past: s.past.slice(0, -1),
+          future: [...s.future, s.sections],
+        };
+      }),
+
+    redoReport: () =>
+      set((s) => {
+        const next = s.future[s.future.length - 1];
+        if (!next) return {};
+        resetSnapCoalescing();
+        return {
+          sections: next,
+          future: s.future.slice(0, -1),
+          past: [...s.past, s.sections],
+        };
+      }),
 
     getTemplate: (id) => {
       const tid = id || get().selectedTemplateId;
@@ -355,7 +429,7 @@ export const useReportStore = create<ReportState>((set, get) => {
         .then(({ settings }) => {
           if (!settings) return;
           const merged = { ...get().settings, ...(settings as Partial<ReportSettings>) };
-          if (merged.defaultMode !== "verbatim" && merged.defaultMode !== "concise") {
+          if (!["verbatim", "concise", "academic"].includes(merged.defaultMode)) {
             merged.defaultMode = "concise";
           }
           saveSettings(merged);
@@ -406,6 +480,8 @@ export const useReportStore = create<ReportState>((set, get) => {
         selectedTemplateId: id,
         sections: buildSections(tpl),
         structured: false,
+        past: [],
+        future: [],
       });
     },
 
@@ -416,12 +492,15 @@ export const useReportStore = create<ReportState>((set, get) => {
         sections: buildSections(tpl),
         clinicalInfo: "",
         structured: false,
+        past: [],
+        future: [],
         reportNonce: s.reportNonce + 1,
       }));
     },
 
     setSectionName: (sectionId, name) =>
       set((s) => ({
+        ...snap(s, `secname:${sectionId}`),
         sections: updateSection(s.sections, sectionId, (sec) => ({ ...sec, name })),
       })),
 
@@ -434,6 +513,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     setFindingHeading: (sectionId, findingId, value) =>
       set((s) => ({
+        ...snap(s, `fhead:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           region: value,
@@ -442,6 +522,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     setFindingItemText: (sectionId, findingId, itemId, html) =>
       set((s) => ({
+        ...snap(s, `itext:${itemId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           items: f.items.map((it) => (it.id === itemId ? { ...it, text: html } : it)),
@@ -450,6 +531,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     addFindingItem: (sectionId, findingId) =>
       set((s) => ({
+        ...snap(s, `additem:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           items: [...f.items, { id: uid("itm"), text: "" }],
@@ -458,6 +540,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     setSubpointText: (sectionId, findingId, subId, html) =>
       set((s) => ({
+        ...snap(s, `sptext:${subId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           subpoints: (f.subpoints || []).map((sp) =>
@@ -468,6 +551,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     addSubpoint: (sectionId, findingId) =>
       set((s) => ({
+        ...snap(s, `addsp:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           subpoints: [...(f.subpoints || []), { id: uid("sp"), text: "" }],
@@ -476,14 +560,40 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     deleteSubpoint: (sectionId, findingId, subId) =>
       set((s) => ({
+        ...snap(s, `delsp:${subId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           subpoints: (f.subpoints || []).filter((sp) => sp.id !== subId),
         })),
       })),
 
+    // Append a blank finding row to the section (the "+ Add finding" button at
+    // the section's end). Starts empty — the radiologist types the organ/text.
+    addFinding: (sectionId) =>
+      set((s) => ({
+        ...snap(s, `addfnd:${sectionId}`),
+        sections: updateSection(s.sections, sectionId, (sec) =>
+          sec.kind === "findings"
+            ? {
+                ...sec,
+                findings: [
+                  ...(sec.findings || []),
+                  {
+                    id: uid("fnd"),
+                    region: "",
+                    items: [{ id: uid("itm"), text: "" }],
+                    normalText: "",
+                    abnormal: false,
+                  },
+                ],
+              }
+            : sec
+        ),
+      })),
+
     deleteFinding: (sectionId, findingId) =>
       set((s) => ({
+        ...snap(s, `delfnd:${findingId}`),
         sections: reDeriveConclusions(
           updateSection(s.sections, sectionId, (sec) =>
             sec.findings
@@ -495,6 +605,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     deleteFindingItem: (sectionId, findingId, itemId) =>
       set((s) => ({
+        ...snap(s, `delitem:${itemId}`),
         sections: reDeriveConclusions(
           updateFinding(s.sections, sectionId, findingId, (f) =>
             f.items.length <= 1
@@ -506,6 +617,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     revertFinding: (sectionId, findingId) =>
       set((s) => ({
+        ...snap(s, `revert:${findingId}`),
         sections: reDeriveConclusions(
           updateFinding(s.sections, sectionId, findingId, (f) => ({
             ...f,
@@ -518,6 +630,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     reorderFindings: (sectionId, oldIndex, newIndex) =>
       set((s) => ({
+        ...snap(s, `reorder:${sectionId}`),
         sections: updateSection(s.sections, sectionId, (sec) => {
           if (!sec.findings) return sec;
           const arr = [...sec.findings];
@@ -529,6 +642,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     setFindingScore: (sectionId, findingId, value, itemId) =>
       set((s) => ({
+        ...snap(s, `score:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) =>
           itemId
             ? {
@@ -543,6 +657,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     attachFindingImage: (sectionId, findingId, dataUrl) =>
       set((s) => ({
+        ...snap(s, `img:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           images: [...(f.images || []), { id: uid("img"), src: dataUrl }],
@@ -551,6 +666,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     removeFindingImage: (sectionId, findingId, imageId) =>
       set((s) => ({
+        ...snap(s, `delimg:${imageId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           images: (f.images || []).filter((im) => im.id !== imageId),
@@ -559,6 +675,7 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     insertStructured: (results, opts = {}) =>
       set((s) => {
+        const history = snap(s, `dictation`);
         const replace = !!opts.replace;
         const tpl = get().getTemplate();
         let sections: ReportSection[] = s.sections.map((sec) => ({
@@ -704,7 +821,7 @@ export const useReportStore = create<ReportState>((set, get) => {
         }
 
         sections = reDeriveConclusions(sections);
-        return { sections, structured: true };
+        return { ...history, sections, structured: true };
       }),
 
     regenerateImpression: () =>

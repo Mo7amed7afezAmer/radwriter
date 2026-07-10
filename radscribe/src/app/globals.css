@@ -3,13 +3,37 @@
 /* ============================================================
    RadScribe design system (§2) — Apple-inspired
    Light = warm beige canvas + white floating cards.
-   Dark  = near-black bg + gray cards.
+   Dark  = near-black bg + gray cards. efe9dd
    ============================================================ */
 
+/* Chrome (sidebar + Scribe panel) = --canvas (soft beige / near-black).
+   Cards + report editor = --panel / --page (white / gray).
+   Accent: teal-green in light, emerald in dark. */
+
 :root {
-  --canvas:#efe9dd; --panel:#ffffff; --panel-2:#f7f4ee; --page:#ffffff;
+  --beige: #f5f1ea;
+  --beige-hover: #ece6db;
+  --canvas: #ffffff;
+  --ink: #1f2422;
+  --ink-soft: #6b7370;
+  --accent: #0f6b5c;
+  --on-accent: #ffffff;
+}
+
+.dark {
+  --beige: #212523;
+  --beige-hover: #2b302d;
+  --canvas: #161918;
+  --ink: #e9e7e2;
+  --ink-soft: #979d99;
+  --accent: #3aa38c;
+  --on-accent: #10201c;
+}
+
+:root {
+  --canvas:#f5f1ea; --panel:#ffffff; --panel-2:#ece6db; --page:#ffffff;
   --text:#1d1d1f; --text-muted:#6e6e73; --text-subtle:#9a958c;
-  --accent:#2f6fed; --accent-soft:rgba(47,111,237,.1);
+  --accent:#0d9488; --accent-soft:rgba(13,148,136,.12);
   --abnormal:#b45309; --abnormal-soft:rgba(217,119,6,.12); --abnormal-bar:#d97706;
   --hover:rgba(38,30,12,.05); --active:rgba(38,30,12,.08); --ring:rgba(38,30,12,.09);
   --handle:#cfc8b8;
@@ -19,9 +43,9 @@
 }
 
 .dark {
-  --canvas:#0a0a0b; --panel:#1a1a1c; --panel-2:#202022; --page:#1d1d20;
+  --canvas:#0a0a0b; --panel:#1a1a1c; --panel-2:#202022; --page:#242428;
   --text:#f5f5f7; --text-muted:#a1a1a6; --text-subtle:#7d7d83;
-  --accent:#4f8cff; --accent-soft:rgba(79,140,255,.16);
+  --accent:#34d399; --accent-soft:rgba(52,211,153,.16);
   --abnormal:#fbbf24; --abnormal-soft:rgba(251,191,36,.12); --abnormal-bar:#f59e0b;
   --hover:rgba(255,255,255,.06); --active:rgba(255,255,255,.1); --ring:rgba(255,255,255,.09);
   --handle:#46464b;

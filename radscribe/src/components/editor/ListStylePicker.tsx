@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { List, Check } from "lucide-react";
+import { Check, ChevronDown, ListChevronsUpDown } from "lucide-react";
 import { useReportStore } from "@/store/reportStore";
 import { bulletGlyph, bulletScale, LIST_PRESETS } from "@/lib/bullets";
 import type { BulletShape, ListPreset } from "@/lib/bullets";
@@ -112,12 +112,13 @@ export default function ListStylePicker() {
         aria-haspopup="menu"
         aria-expanded={open}
         className={cn(
-          "grid h-8 w-8 place-items-center rounded-lg transition",
+          "flex h-8 items-center gap-0.5 rounded-lg px-1.5 transition",
           open ? "bg-[var(--active)]" : "hover:bg-[var(--hover)]"
         )}
         style={{ color: "var(--text)" }}
       >
-        <List size={16} />
+        <ListChevronsUpDown size={16} />
+        <ChevronDown size={11} style={{ color: "var(--text-muted)" }} />
       </button>
 
       {open && (

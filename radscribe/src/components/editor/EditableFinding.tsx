@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useReportStore } from "@/store/reportStore";
 import { useEditorRegistry } from "./editor-context";
 import type { ReportSection, Finding, FindingItem } from "@/types";
+import { unwrapTextBox, wrapTextBox } from "@/lib/text-box";
 
 // EditableFinding — renders a whole finding (bullet + organ + colon + text) as
 // ONE rich contentEditable, so the bullet and colon are real, selectable text: a
@@ -47,8 +48,17 @@ function serialize(
   // unaffected.
   const g = scale && scale !== 1 ? `<span style="font-size:${scale}em">${glyph}</span>` : glyph;
   const bullet = `${g}${BULLET_GAP}`;
-  if (grouped) return `${bullet}<strong>${escapeHtml(region)}:</strong> ${textHtml}`;
-  return `${bullet}${textHtml}`;
+  // A brand-new empty row renders as just the bullet (no dangling ":") - typing
+  // "Organ: text" parses back into region + text via the colon split.
+  if (grouped && !region && !textHtml) return bullet;
+  // A text fully wrapped in a text-box means the FINDING is boxed: hoist the
+  // border around the whole line so bullet + organ + text sit inside it.
+  const boxedInner = unwrapTextBox(textHtml);
+  const inner = boxedInner !== null ? cleanLead(boxedInner) : textHtml;
+  const line = grouped
+    ? `${bullet}<strong>${escapeHtml(region)}:</strong> ${inner}`
+    : `${bullet}${inner}`;
+  return boxedInner !== null ? wrapTextBox(line) : line;
 }
 
 // Map a global text offset within `root` to a concrete (node, offset) DOM point.

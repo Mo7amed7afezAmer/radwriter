@@ -52,15 +52,17 @@ export async function startRecording(): Promise<Recording> {
 
 export async function blobToWavBase64(blob: Blob): Promise<string> {
   const arrayBuffer = await blob.arrayBuffer();
-  const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-  const ctx = new AudioCtx();
+  // Decode inside a 16 kHz OfflineAudioContext: the browser resamples natively
+  // during decode, so samples arrive already at ASR rate — ~3x less memory than
+  // decoding at the mic's 44.1/48 kHz and no per-sample JS resample loop. Unlike
+  // a real AudioContext, an offline one takes no audio-device handle (browsers
+  // cap concurrent hardware contexts) and needs no close().
+  const OfflineCtx =
+    window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
+  const ctx = new OfflineCtx(1, 1, 16000);
   const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-  ctx.close();
-  // Downsample to 16 kHz mono — standard for speech ASR and ~3x smaller than the
-  // browser's native 44.1/48 kHz, so even long dictations stay well under the
-  // request size limit (the old encoder kept 48 kHz and could 413 on long takes).
   const wav = encodeWavMono16(audioBuffer, 16000);
-  return arrayBufferToBase64(wav);
+  return blobToBase64(new Blob([wav]));
 }
 
 // Encode an AudioBuffer to a mono 16-bit PCM WAV, resampled to targetRate.
@@ -69,11 +71,18 @@ export function encodeWavMono16(audioBuffer: AudioBuffer, targetRate = 16000): A
   const srcLen = audioBuffer.length;
   const srcRate = audioBuffer.sampleRate;
 
-  // Downmix to mono
-  const mono = new Float32Array(srcLen);
-  for (let c = 0; c < numCh; c++) {
-    const data = audioBuffer.getChannelData(c);
-    for (let i = 0; i < srcLen; i++) mono[i] += data[i] / numCh;
+  // Downmix to mono — mono input is used as-is (no copy); multi-channel hoists
+  // the 1/numCh out of the inner loop (multiply beats divide per sample)
+  let mono: Float32Array;
+  if (numCh === 1) {
+    mono = audioBuffer.getChannelData(0);
+  } else {
+    mono = new Float32Array(srcLen);
+    const inv = 1 / numCh;
+    for (let c = 0; c < numCh; c++) {
+      const data = audioBuffer.getChannelData(c);
+      for (let i = 0; i < srcLen; i++) mono[i] += data[i] * inv;
+    }
   }
 
   // Linear-interpolation resample to targetRate
@@ -122,12 +131,18 @@ export function encodeWavMono16(audioBuffer: AudioBuffer, targetRate = 16000): A
   return buffer;
 }
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  let binary = "";
-  const bytes = new Uint8Array(buffer);
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)));
-  }
-  return btoa(binary);
+// Blob → base64 with the browser's native encoder (FileReader data URL).
+// The old path built the string in JS — a 32k-element array + fromCharCode per
+// chunk, concatenated across tens of MB for a long take — churning memory and
+// blocking the main thread for seconds.
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = reader.result as string;
+      resolve(url.slice(url.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("base64 encode failed"));
+    reader.readAsDataURL(blob);
+  });
 }

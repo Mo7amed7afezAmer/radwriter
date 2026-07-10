@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AudioWaveform, Square } from "lucide-react";
+import { AudioLines, Square } from "lucide-react";
 import { startRecording, type Recording } from "@/utils/audio";
 import { aiApi } from "@/services/ai.api";
 import { useEditorRegistry } from "./editor-context";
@@ -209,7 +209,7 @@ export default function CaretDictation() {
       ) : phase === "recording" ? (
         <Square size={11} fill="#fff" />
       ) : (
-        <AudioWaveform size={15} />
+        <AudioLines size={15} />
       )}
     </button>
   );

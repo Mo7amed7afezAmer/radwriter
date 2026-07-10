@@ -83,12 +83,21 @@ enum PatientSource {
 }
 
 // ---------------- AuthZ ----------------
+enum AccountType {
+  INDIVIDUAL
+  ORGANIZATION
+}
+
 model User {
-  id                 String   @id @default(uuid())
-  email              String   @unique
+  id                 String      @id @default(uuid())
+  email              String      @unique
   name               String?
-  passwordHash       String
-  active             Boolean  @default(true)
+  // null = federated-only account (Google sign-in, no password set)
+  passwordHash       String?
+  googleId           String?     @unique
+  accountType        AccountType @default(INDIVIDUAL)
+  organizationName   String?
+  active             Boolean     @default(true)
   mustChangePassword Boolean  @default(false)
   settings           Json? // per-user report settings + workflow, mirrored by the frontend
   createdAt          DateTime @default(now())

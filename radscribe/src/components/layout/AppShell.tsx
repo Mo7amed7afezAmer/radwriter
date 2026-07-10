@@ -7,6 +7,7 @@ import Toast from "./Toast";
 import ErrorBoundary from "./ErrorBoundary";
 import LoginView from "@/features/auth/LoginView";
 import ChangePasswordView from "@/features/auth/ChangePasswordView";
+import SettingsModal from "@/features/settings/SettingsModal";
 import { useUiStore } from "@/store/uiStore";
 import { useAuthStore } from "@/store/authStore";
 import { useReportStore } from "@/store/reportStore";
@@ -43,6 +44,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       <main className="h-screen min-w-0 flex-1 overflow-hidden">
         <ErrorBoundary>{children}</ErrorBoundary>
       </main>
+      <SettingsModal />
       <Toast />
     </div>
   );

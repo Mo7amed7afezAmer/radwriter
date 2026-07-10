@@ -1,7 +1,8 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   PanelLeft,
   LayoutGrid,
@@ -15,9 +16,12 @@ import {
   CircleUserRound,
   CircleHelp,
   ShieldCheck,
+  LogOut,
+  ChevronUp,
   type LucideIcon,
 } from "lucide-react";
 import { useUiStore } from "@/store/uiStore";
+import { useAuthStore } from "@/store/authStore";
 import { cn } from "@/lib/utils";
 
 interface NavItem {
@@ -32,7 +36,6 @@ const TOP_NAV: NavItem[] = [
   { label: "Templates", icon: LayoutTemplate, href: "/templates" },
   { label: "Integrations", icon: Workflow, href: "/integrations" },
   { label: "Analytics", icon: BarChart3, href: "/analytics" },
-  { label: "Settings", icon: Settings, href: "/settings" },
 ];
 
 function NavRow({
@@ -62,20 +65,140 @@ function NavRow({
   );
 }
 
+// Profile dropdown — merges the former Profile (Account), Settings, and theme
+// toggle into one menu, plus Logout.
+function ProfileMenu({ expanded }: { expanded: boolean }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const theme = useUiStore((s) => s.theme);
+  const toggleTheme = useUiStore((s) => s.toggleTheme);
+  const openSettings = useUiStore((s) => s.openSettings);
+  const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
+
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const name = user?.name || user?.email?.split("@")[0] || "Account";
+  const initial = name.charAt(0).toUpperCase();
+  const active = pathname.startsWith("/users");
+
+  const go = (href: string) => {
+    setOpen(false);
+    router.push(href);
+  };
+
+  const itemCls =
+    "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition hover:bg-[var(--hover)]";
+
+  return (
+    <div className="relative" ref={wrapRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title="Profile"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={cn(
+          "flex h-10 w-full items-center rounded-xl transition",
+          expanded ? "gap-3 px-2" : "justify-center",
+          !active && "hover:bg-[var(--hover)]"
+        )}
+        style={active || open ? { background: "var(--accent-soft)", color: "var(--accent)" } : { color: "var(--text)" }}
+      >
+        <span
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[12px] font-semibold"
+          style={{ background: "var(--accent)", color: "#fff" }}
+        >
+          {initial}
+        </span>
+        {expanded && (
+          <>
+            <span className="min-w-0 flex-1 text-left">
+              <span className="block truncate text-[13px] font-medium" style={{ color: "var(--text)" }}>
+                {name}
+              </span>
+              {user?.role && (
+                <span className="block truncate text-[11px]" style={{ color: "var(--text-subtle)" }}>
+                  {user.role}
+                </span>
+              )}
+            </span>
+            <ChevronUp size={15} className={cn("shrink-0 transition-transform", !open && "rotate-180")} style={{ color: "var(--text-subtle)" }} />
+          </>
+        )}
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          className="animate-in absolute bottom-full left-0 z-30 mb-2 w-56 rounded-xl p-1.5"
+          style={{ background: "var(--panel)", boxShadow: "var(--shadow-pop)" }}
+        >
+          <div className="px-2.5 py-1.5">
+            <div className="truncate text-[13px] font-semibold" style={{ color: "var(--text)" }}>{name}</div>
+            {user?.email && (
+              <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>{user.email}</div>
+            )}
+          </div>
+          <div className="my-1 h-px" style={{ background: "var(--ring)" }} />
+
+          <button type="button" role="menuitem" onClick={() => go("/users")} className={itemCls} style={{ color: "var(--text)" }}>
+            <CircleUserRound size={16} className="shrink-0" /> Profile
+          </button>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); openSettings(); }} className={itemCls} style={{ color: "var(--text)" }}>
+            <Settings size={16} className="shrink-0" /> Settings
+          </button>
+          <button type="button" role="menuitem" onClick={() => toggleTheme()} className={itemCls} style={{ color: "var(--text)" }}>
+            {theme === "dark" ? <Sun size={16} className="shrink-0" /> : <Moon size={16} className="shrink-0" />}
+            {theme === "dark" ? "Light mode" : "Dark mode"}
+          </button>
+
+          <div className="my-1 h-px" style={{ background: "var(--ring)" }} />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              void logout();
+            }}
+            className={itemCls}
+            style={{ color: "var(--abnormal)" }}
+          >
+            <LogOut size={16} className="shrink-0" /> Logout
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Sidebar() {
   const pathname = usePathname();
   const expanded = useUiStore((s) => s.sidebarExpanded);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
-  const theme = useUiStore((s) => s.theme);
-  const toggleTheme = useUiStore((s) => s.toggleTheme);
 
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" || pathname === "/reports" : pathname.startsWith(href);
 
   return (
     <aside
-      className="flex h-screen shrink-0 flex-col px-3 py-4 transition-[width] duration-200"
-      style={{ width: expanded ? 236 : 72, background: "var(--canvas)" }}
+      className="flex h-screen shrink-0 flex-col px-3 py-6 transition-[width] duration-200 gap-5"
+      style={{ width: expanded ? 220 : 72, background: "var(--canvas)" }}
     >
       {/* Top row — collapse toggle (no logo badge) */}
       <button
@@ -101,30 +224,14 @@ export default function Sidebar() {
 
       {/* Bottom group */}
       <div className="mt-auto flex flex-col gap-1">
-        <button
-          type="button"
-          onClick={toggleTheme}
-          className={cn(
-            "flex h-10 items-center rounded-xl transition hover:bg-[var(--hover)]",
-            expanded ? "gap-3 px-3" : "justify-center"
-          )}
-          style={{ color: "var(--text)" }}
-          aria-label="Toggle dark mode"
-        >
-          {theme === "dark" ? <Sun size={19} className="shrink-0" /> : <Moon size={19} className="shrink-0" />}
-          {expanded && <span className="text-[13.5px] font-medium">Dark mode</span>}
-        </button>
-
-        <NavRow
-          item={{ label: "Account", icon: CircleUserRound, href: "/users" }}
-          expanded={expanded}
-          active={isActive("/users")}
-        />
         <NavRow
           item={{ label: "Help Center", icon: CircleHelp, href: "/help" }}
           expanded={expanded}
           active={isActive("/help")}
         />
+
+        {/* Profile / Settings / Theme / Logout — merged dropdown */}
+        <ProfileMenu expanded={expanded} />
 
         <div
           className={cn(

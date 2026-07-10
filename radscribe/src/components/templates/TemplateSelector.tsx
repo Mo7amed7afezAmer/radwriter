@@ -57,7 +57,7 @@ export default function TemplateSelector() {
     <div className="relative" ref={wrapRef}>
       <div
         className="flex h-11 items-center gap-2 rounded-2xl px-3"
-        style={{ background: "var(--canvas)", boxShadow: "var(--shadow-float)" }}
+        style={{ background: "var(--panel)", boxShadow: "var(--shadow-float)" }}
       >
         <Search size={16} style={{ color: "var(--text-subtle)" }} />
         <input

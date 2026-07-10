@@ -10,7 +10,7 @@ export type { BulletShape, ListStyle };
 
 export type SectionKind = "prose" | "findings";
 
-export type DictationMode = "verbatim" | "concise";
+export type DictationMode = "verbatim" | "concise" | "academic";
 
 // ---- Template model (§8a) ----------------------------------
 
@@ -97,6 +97,9 @@ export interface ReportSettings {
   // id of the active List Style gallery preset (the bullet hierarchy applied via
   // the editor's Bullets picker). Undefined = custom / no preset selected.
   listPreset?: string;
+  // radiologist's sign-off (e.g. "Dr. A. Hafez, MD\nConsultant Radiologist") —
+  // rendered BOLD at the end of the extracted report; empty = no signature
+  signature?: string;
 }
 
 // ---- AI structuring result (§12) ---------------------------
@@ -115,12 +118,16 @@ export interface StructureResult {
 
 // ---- Auth / patients / integrations ------------------------
 
+export type AccountType = "INDIVIDUAL" | "ORGANIZATION";
+
 export interface User {
   id: string;
   email: string;
   name?: string;
   role?: string;
   mustChangePassword?: boolean; // forced password rotation on first login
+  accountType?: AccountType; // individual radiologist vs organization account
+  organizationName?: string | null;
 }
 
 export type PatientSource = "integration" | "local";

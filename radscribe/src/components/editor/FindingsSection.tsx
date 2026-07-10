@@ -132,21 +132,10 @@ function SubpointList({
   scale: number;
 }) {
   const setSubpointText = useReportStore((s) => s.setSubpointText);
-  const addSubpoint = useReportStore((s) => s.addSubpoint);
   const deleteSubpoint = useReportStore((s) => s.deleteSubpoint);
   const subs = finding.subpoints || [];
-  if (subs.length === 0) {
-    return (
-      <button
-        type="button"
-        onClick={() => addSubpoint(section.id, finding.id)}
-        className="ml-4 mt-1 inline-flex items-center gap-1 text-[11px] opacity-0 transition group-hover/fnd:opacity-100"
-        style={{ color: "var(--accent)" }}
-      >
-        <Plus size={11} /> Add parameter
-      </button>
-    );
-  }
+  // Subpoints come from the template or dictation — no manual add button.
+  if (subs.length === 0) return null;
   return (
     <ul className="ml-4 mt-1 space-y-0.5">
       {subs.map((sp) => (
@@ -172,16 +161,6 @@ function SubpointList({
           </button>
         </li>
       ))}
-      <li>
-        <button
-          type="button"
-          onClick={() => addSubpoint(section.id, finding.id)}
-          className="inline-flex items-center gap-1 text-[11px] opacity-0 transition group-hover/fnd:opacity-100"
-          style={{ color: "var(--accent)" }}
-        >
-          <Plus size={11} /> Add parameter
-        </button>
-      </li>
     </ul>
   );
 }
@@ -195,7 +174,23 @@ function AbnormalControls({
 }) {
   const revertFinding = useReportStore((s) => s.revertFinding);
   const deleteFinding = useReportStore((s) => s.deleteFinding);
-  if (!finding.abnormal) return null;
+  if (!finding.abnormal) {
+    // Manually added rows (no template normal to revert to) can still be removed.
+    if (finding.normalText !== "") return null;
+    return (
+      <div className="ml-auto flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => deleteFinding(section.id, finding.id)}
+          className="grid h-6 w-6 place-items-center rounded-md opacity-0 transition hover:bg-[var(--hover)] group-hover/fnd:opacity-100"
+          title="Delete finding"
+          style={{ color: "var(--text-muted)" }}
+        >
+          <Trash2 size={13} />
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="ml-auto flex items-center gap-1">
       <span
@@ -276,8 +271,10 @@ function SortableFinding({
   const grip = (
     <button
       type="button"
-      className="grip mt-[0.2em] cursor-grab touch-none rounded p-0.5 opacity-0 transition active:cursor-grabbing group-hover/fnd:opacity-100"
-      style={{ color: "var(--text)" }}
+      className="grip flex cursor-grab touch-none items-center rounded p-0.5 opacity-0 transition active:cursor-grabbing group-hover/fnd:opacity-100"
+      // height of one leading-relaxed text line so the icon centers on the
+      // finding's first line (parallel with the bullet + text)
+      style={{ color: "var(--text)", height: "1.625em" }}
       aria-label="Reorder finding"
       {...attributes}
       {...listeners}
@@ -380,6 +377,7 @@ function SortableFinding({
 export default function FindingsSection({ section }: { section: ReportSection }) {
   const reorderFindings = useReportStore((s) => s.reorderFindings);
   const setSectionName = useReportStore((s) => s.setSectionName);
+  const addFinding = useReportStore((s) => s.addFinding);
   const findings = section.findings || [];
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } })
@@ -405,6 +403,14 @@ export default function FindingsSection({ section }: { section: ReportSection })
           </ul>
         </SortableContext>
       </DndContext>
+      <button
+        type="button"
+        onClick={() => addFinding(section.id)}
+        className="mt-1.5 ml-2 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] transition hover:bg-[var(--hover)]"
+        style={{ color: "var(--accent)" }}
+      >
+        <Plus size={12} /> Add finding
+      </button>
     </SectionShell>
   );
 }

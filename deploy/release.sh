@@ -14,7 +14,7 @@ echo "==> Quality gates"
 echo "==> Sync sources to $HOST:$REMOTE_DIR"
 rsync -az --delete \
   --exclude node_modules --exclude .next --exclude dist --exclude .git \
-  --exclude '.env' --exclude '.env.*' --include '.env.production.example' \
+  --include '.env.production.example' --exclude '.env' --exclude '.env.*' \
   "$ROOT/" "$HOST:$REMOTE_DIR/"
 
 echo "==> Build & restart on the VPS"

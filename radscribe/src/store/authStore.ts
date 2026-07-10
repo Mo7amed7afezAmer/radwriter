@@ -8,15 +8,28 @@ import {
   setAuthFailureHandler,
   NetworkError,
 } from "@/lib/api/client";
-import type { User } from "@/types";
+import type { AccountType, User } from "@/types";
 
 type Status = "loading" | "unauthenticated" | "authenticated";
+
+export interface RegisterInput {
+  email: string;
+  password: string;
+  name: string;
+  accountType: AccountType;
+  organizationName?: string;
+}
 
 interface AuthState {
   status: Status;
   user: User | null;
   offline: boolean; // backend currently unreachable (session continues locally)
   login: (email: string, password: string) => Promise<void>;
+  register: (input: RegisterInput) => Promise<void>;
+  loginWithGoogle: (
+    idToken: string,
+    opts?: { accountType?: AccountType; organizationName?: string }
+  ) => Promise<void>;
   logout: () => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   hydrate: () => Promise<void>;
@@ -59,6 +72,28 @@ export const useAuthStore = create<AuthState>((set) => ({
       method: "POST",
       auth: false,
       body: { email, password },
+    });
+    setTokens(data.accessToken, data.refreshToken);
+    cacheUser(data.user);
+    set({ status: "authenticated", user: data.user, offline: false });
+  },
+
+  register: async (input) => {
+    const data = await apiFetch<TokenUserResponse>("/auth/register", {
+      method: "POST",
+      auth: false,
+      body: input,
+    });
+    setTokens(data.accessToken, data.refreshToken);
+    cacheUser(data.user);
+    set({ status: "authenticated", user: data.user, offline: false });
+  },
+
+  loginWithGoogle: async (idToken, opts) => {
+    const data = await apiFetch<TokenUserResponse>("/auth/google", {
+      method: "POST",
+      auth: false,
+      body: { idToken, ...opts },
     });
     setTokens(data.accessToken, data.refreshToken);
     cacheUser(data.user);

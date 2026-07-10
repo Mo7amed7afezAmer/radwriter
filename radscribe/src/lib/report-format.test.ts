@@ -1,0 +1,73 @@
+import { describe, it, expect } from "vitest";
+import { reportToHtml, reportToPlainText } from "./report-format";
+import type { ReportSection, ReportSettings } from "@/types";
+
+const settings: ReportSettings = {
+  fontFamily: "Georgia",
+  fontSize: 15,
+  lineSpacing: 1.6,
+  showSeparators: true,
+  defaultMode: "concise",
+  defaultItalic: false,
+  organBullet: "disc",
+  findingBullet: "dash",
+  subpointBullet: "circle",
+  signature: "Dr. Test Radiologist, MD\nConsultant Radiologist",
+};
+
+const sections: ReportSection[] = [
+  {
+    id: "s1",
+    name: "Findings",
+    kind: "findings",
+    grouped: true,
+    findings: [
+      {
+        id: "f1",
+        region: "Lungs",
+        normalText: "Clear.",
+        abnormal: false,
+        items: [{ id: "i1", text: "Clear." }],
+        images: [{ id: "im1", src: "data:image/png;base64,AAA" }],
+      },
+    ],
+  },
+];
+
+describe("report-format signature", () => {
+  it("renders the signature BOLD at the end of the html export, one div per line", () => {
+    const html = reportToHtml("MRI Brain", sections, null, settings);
+    const sigAt = html.indexOf("Dr. Test Radiologist, MD");
+    expect(sigAt).toBeGreaterThan(html.indexOf("FINDINGS") - 1);
+    expect(html).toContain(
+      `<div style="font-weight:bold;margin:1px 0">Dr. Test Radiologist, MD</div>`
+    );
+    expect(html).toContain(
+      `<div style="font-weight:bold;margin:1px 0">Consultant Radiologist</div>`
+    );
+  });
+
+  it("appends the signature lines to the plain-text export", () => {
+    const txt = reportToPlainText("MRI Brain", sections, null, settings);
+    expect(txt.trimEnd().endsWith("Dr. Test Radiologist, MD\nConsultant Radiologist")).toBe(true);
+  });
+
+  it("omits the signature block when the setting is empty", () => {
+    const html = reportToHtml("MRI Brain", sections, null, { ...settings, signature: "" });
+    expect(html).not.toContain("font-weight:bold;margin:1px 0");
+  });
+});
+
+describe("report-format finding images", () => {
+  it("lays the image out BESIDE the finding text in a two-column table", () => {
+    const html = reportToHtml("MRI Brain", sections, null, settings);
+    const table = html.match(/<table[^>]*><tr>([\s\S]*?)<\/tr><\/table>/);
+    expect(table).not.toBeNull();
+    const [, row] = table!;
+    // left cell holds the finding text, right cell the image column
+    const cells = row.split("</td>");
+    expect(cells[0]).toContain("Lungs");
+    expect(cells[1]).toContain('img src="data:image/png;base64,AAA"');
+    expect(cells[1]).toContain('width="170"');
+  });
+});

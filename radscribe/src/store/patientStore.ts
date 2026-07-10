@@ -42,26 +42,33 @@ export const usePatientStore = create<PatientState>((set, get) => ({
 
   loadWorklist: async () => {
     set({ loading: true });
-    const local = loadLocal();
     try {
-      const remote = await apiFetch<Patient[]>("/patients?source=integration");
-      set({
-        patients: [...remote.map((p) => ({ ...p, source: "integration" as const })), ...local],
-        loading: false,
-        loaded: true,
-      });
+      // Two API reads: DB-persisted patients (manually added, source LOCAL) plus
+      // the live worklist from a connected integration. Both round-trip through
+      // the backend so patients sync across devices — localStorage is only an
+      // offline fallback below.
+      const [saved, worklist] = await Promise.all([
+        apiFetch<Patient[]>("/patients"),
+        apiFetch<Patient[]>("/patients?source=integration").catch(() => [] as Patient[]),
+      ]);
+      const patients = [
+        ...worklist.map((p) => ({ ...p, source: "integration" as const })),
+        ...saved.map((p) => ({ ...p, source: "local" as const })),
+      ];
+      saveLocal(patients); // cache the manual ones for offline
+      set({ patients, loading: false, loaded: true });
     } catch (err) {
-      // Backend / integration offline → just show locally added patients (§10b)
-      if (!(err instanceof NetworkError)) {
-        // non-network errors (e.g. no integration) still yield local-only list
-      }
-      set({ patients: local, loading: false, loaded: true });
+      // Backend unreachable → last cached manual patients (§10b). A missing
+      // integration is NOT an error (backend returns []), so this only fires
+      // when the API itself is down.
+      void (err instanceof NetworkError);
+      set({ patients: loadLocal(), loading: false, loaded: true });
     }
   },
 
   addPatient: async (p) => {
-    const local: Patient = { ...p, id: uid("pt"), source: "local" };
     try {
+      // Persist to the backend and use the server's canonical row (real id).
       const created = await apiFetch<Patient>("/patients", { method: "POST", body: p });
       const merged: Patient = { ...created, source: "local" };
       set((s) => {
@@ -70,6 +77,8 @@ export const usePatientStore = create<PatientState>((set, get) => ({
         return { patients: list };
       });
     } catch {
+      // Offline → optimistic local row with a temp id, cached for this device.
+      const local: Patient = { ...p, id: uid("pt"), source: "local" };
       set((s) => {
         const list = [local, ...s.patients];
         saveLocal(list);
