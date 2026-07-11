@@ -37,6 +37,11 @@ export function decryptJson<T = any>(blob: string, secret: string): T | null {
 
 const SECRET_KEY_RE = /secret|key|password|token|cert/i;
 
+// The placeholder clients see instead of a stored secret. A client that saves
+// a form back unchanged echoes this exact string — writers must treat it as
+// "keep the stored value", never as a new secret.
+export const SECRET_MASK = "••••••••";
+
 export function splitSecrets(config: Record<string, string>) {
   const publicCfg: Record<string, string> = {};
   const secrets: Record<string, string> = {};
@@ -53,6 +58,6 @@ export function maskSecrets(
   secretKeys: string[]
 ): Record<string, string> {
   const out = { ...publicCfg };
-  for (const k of secretKeys) out[k] = "••••••••";
+  for (const k of secretKeys) out[k] = SECRET_MASK;
   return out;
 }

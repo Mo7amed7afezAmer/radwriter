@@ -78,18 +78,20 @@ const TEMPLATE_ANALYZE_PROMPT = `You are a radiology reporting template analyst.
 - Detect ALL sections that are present, including the optional ones when they appear: Examination, Technique, Clinical History / Indication, Findings, Conclusion, Opinion / Impression, Comparison, Recommendation, Measurements, Contrast, Protocol, Addendum. Never invent a section that is not present, and never rename one.
 - For a "findings" section:
   • set grouped=true when findings are organized under organ/region headings ("Organ: finding"); fill findings[] with one {region, normalText} per heading where normalText is that region's default NORMAL sentence. Set grouped=false for a flat list with no headings (region="" for each entry, normalText = the bullet's normal sentence).
-  • NESTED findings: when an entry has indented sub-items beneath it (e.g. "Lung:" then "• Upper lobe:" then "○ finding"), put the sub-items in that entry's children[] (each a {region, normalText}, with their own children[] for a further level — at most two nested levels). Preserve the hierarchy.
+  • NESTED findings: when an entry has sub-items beneath it — signaled by deeper indentation, a tab, or a deeper bullet glyph (e.g. • → ○ → ▪): "Lung:" then "• Upper lobe:" then "○ finding" — put the sub-items in that entry's children[] (each a {region, normalText}, with their own children[] for a further level — at most two nested levels). Preserve the hierarchy and the sub-items' order EXACTLY; never flatten a sub-item into its parent's normalText and never promote it to a top-level finding.
+  • SUBPOINTS (parameters): when an entry has short label/value or measurement lines beneath it (e.g. "EF: __%", "Size: ___ cm", "Volume:", "CBD: mm"), put each such line VERBATIM (keep the label and any placeholder) as a string in that entry's subpoints[]. Use subpoints[] for parameter/measurement lines and children[] ONLY for anatomic sub-regions/sub-findings that carry their own normal sentence. Never merge parameter lines into the parent's normalText.
   • bulletStyle: detect the bullet/numbering style the section uses and set it to one of: "disc" (•), "circle" (○/◦), "square" (▪), "square-hollow" (▫), "dash" (–/-), "arrow" (→), "diamond" (◆), "checkbox" ([ ]/☐), "decimal" (1. 2. 3.), "lower-alpha" (a. b. c.), "upper-roman" (I. II. III.), "lower-roman" (i. ii. iii.). Omit bulletStyle if there is no explicit marker.
 - For a "prose" section: set defaultProse to the section's default text wrapped in a single <p>…</p> (empty <p></p> if none). Leave findings empty.
 - Mark a concluding prose section (Impression/Conclusion/Opinion) with isConclusion=true and set normalImpression to its default normal statement.
 - PLACEHOLDERS: keep any reusable template fields verbatim in the text — e.g. "[measurement]", "___", "{{date}}", "X cm". Do not fill them in or remove them.
 CRITICAL: every section with kind:"findings" MUST have a NON-EMPTY findings array — extract one entry per region/line; never return a findings section with an empty findings array.
 If the text is a flat list of findings with no explicit section headers, return a single "Findings" section (grouped=false). Output must satisfy the schema.
-Example input: "FINDINGS\\nLungs: Clear.\\nPleura: No effusion." → [{"name":"FINDINGS","kind":"findings","grouped":true,"bulletStyle":"disc","findings":[{"region":"Lungs","normalText":"Clear."},{"region":"Pleura","normalText":"No effusion."}]}]`;
+Example input: "FINDINGS\\n• Heart: Normal size.\\n  ◦ EF: __%\\n• Lungs:\\n  ◦ Upper lobes: Clear.\\n  ◦ Lower lobes: Clear.\\n• Pleura: No effusion." → [{"name":"FINDINGS","kind":"findings","grouped":true,"bulletStyle":"disc","findings":[{"region":"Heart","normalText":"Normal size.","subpoints":["EF: __%"]},{"region":"Lungs","normalText":"","children":[{"region":"Upper lobes","normalText":"Clear."},{"region":"Lower lobes","normalText":"Clear."}]},{"region":"Pleura","normalText":"No effusion."}]}]`;
 
 export interface RawTemplateFinding {
   region: string;
   normalText: string;
+  subpoints?: string[]; // parameter/measurement lines kept verbatim ("EF: __%")
   children?: RawTemplateFinding[];
 }
 
@@ -104,10 +106,20 @@ export interface RawTemplateSection {
   findings?: RawTemplateFinding[];
 }
 
+export interface GeminiUsage {
+  promptTokens: number;
+  outputTokens: number;
+}
+
 @Injectable()
 export class GeminiService {
   private readonly logger = new Logger(GeminiService.name);
   private readonly base = "https://generativelanguage.googleapis.com/v1beta/models";
+
+  // Token counts of the most recent successful call — read by AiService's
+  // metering immediately after a call returns. Best-effort (interleaved
+  // concurrent calls can mix counts); it powers cost observability, not billing.
+  lastUsage: GeminiUsage = { promptTokens: 0, outputTokens: 0 };
 
   constructor(private config: ConfigService) {}
 
@@ -123,14 +135,16 @@ export class GeminiService {
   }
 
   // One attempt with a hard timeout; retried below on transient failures.
+  // The API key travels as a header, never in the URL — query strings leak
+  // into proxy/access logs.
   private async attempt(body: any, timeoutMs: number): Promise<any> {
-    const url = `${this.base}/${this.model}:generateContent?key=${this.apiKey}`;
+    const url = `${this.base}/${this.model}:generateContent`;
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": this.apiKey },
         body: JSON.stringify(body),
         signal: ac.signal,
       });
@@ -151,7 +165,12 @@ export class GeminiService {
     let lastErr: any;
     for (let i = 0; i < maxAttempts; i++) {
       try {
-        return await this.attempt(body, timeoutMs);
+        const data = await this.attempt(body, timeoutMs);
+        this.lastUsage = {
+          promptTokens: data?.usageMetadata?.promptTokenCount || 0,
+          outputTokens: data?.usageMetadata?.candidatesTokenCount || 0,
+        };
+        return data;
       } catch (err: any) {
         lastErr = err;
         const status = err?.status as number | undefined;
@@ -208,6 +227,7 @@ export class GeminiService {
                   properties: {
                     region: { type: "STRING" },
                     normalText: { type: "STRING" },
+                    subpoints: { type: "ARRAY", items: { type: "STRING" } },
                     children: {
                       type: "ARRAY",
                       items: {
@@ -215,6 +235,7 @@ export class GeminiService {
                         properties: {
                           region: { type: "STRING" },
                           normalText: { type: "STRING" },
+                          subpoints: { type: "ARRAY", items: { type: "STRING" } },
                           children: {
                             type: "ARRAY",
                             items: {
@@ -222,6 +243,7 @@ export class GeminiService {
                               properties: {
                                 region: { type: "STRING" },
                                 normalText: { type: "STRING" },
+                                subpoints: { type: "ARRAY", items: { type: "STRING" } },
                               },
                               required: ["region", "normalText"],
                             },
@@ -252,6 +274,10 @@ export class GeminiService {
     const mapFinding = (f: any): RawTemplateFinding => ({
       region: String(f.region ?? ""),
       normalText: String(f.normalText ?? ""),
+      subpoints:
+        Array.isArray(f.subpoints) && f.subpoints.length
+          ? f.subpoints.map((x: any) => String(x)).filter(Boolean)
+          : undefined,
       children: Array.isArray(f.children) && f.children.length ? f.children.map(mapFinding) : undefined,
     });
     return parsed.map((s: any) => ({

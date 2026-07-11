@@ -33,7 +33,13 @@ export class AiService {
     }));
   }
 
-  private async meter(task: any, status: any, latencyMs: number, userId?: string) {
+  private async meter(
+    task: any,
+    status: any,
+    latencyMs: number,
+    userId?: string,
+    usage?: { promptTokens: number; outputTokens: number }
+  ) {
     try {
       await this.prisma.aiUsage.create({
         data: {
@@ -42,6 +48,8 @@ export class AiService {
           model: this.config.get<string>("ai.geminiModel") || "mock",
           status,
           latencyMs,
+          promptTokens: usage?.promptTokens ?? 0,
+          outputTokens: usage?.outputTokens ?? 0,
         },
       });
     } catch {
@@ -58,7 +66,7 @@ export class AiService {
     }
     try {
       const text = await this.gemini.transcribe(dto.audioBase64, dto.mimeType);
-      await this.meter("TRANSCRIBE", "SUCCESS", Date.now() - start, userId);
+      await this.meter("TRANSCRIBE", "SUCCESS", Date.now() - start, userId, this.gemini.lastUsage);
       return { text };
     } catch (err) {
       this.logger.error(`transcribe failed: ${(err as Error).message}`);
@@ -88,7 +96,7 @@ export class AiService {
 
     try {
       const results = await this.gemini.structure(dto.transcript, mode, sections);
-      await this.meter("STRUCTURE", "SUCCESS", Date.now() - start, userId);
+      await this.meter("STRUCTURE", "SUCCESS", Date.now() - start, userId, this.gemini.lastUsage);
       return { results, mode, model };
     } catch (err) {
       this.logger.error(`Gemini structure failed: ${(err as Error).message}`);

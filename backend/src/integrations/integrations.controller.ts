@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { IntegrationsService } from "./integrations.service";
+import { CreateIntegrationDto, UpdateIntegrationDto } from "./dto";
 import { CurrentUser, JwtUser } from "../common/decorators";
 
 @ApiTags("integrations")
@@ -15,13 +16,13 @@ export class IntegrationsController {
   }
 
   @Post()
-  create(@CurrentUser() u: JwtUser, @Body() body: any) {
-    return this.integrations.create(u, body);
+  create(@CurrentUser() u: JwtUser, @Body() dto: CreateIntegrationDto) {
+    return this.integrations.create(u, dto);
   }
 
   @Patch(":id")
-  update(@CurrentUser() u: JwtUser, @Param("id") id: string, @Body() body: any) {
-    return this.integrations.update(u, id, body);
+  update(@CurrentUser() u: JwtUser, @Param("id") id: string, @Body() dto: UpdateIntegrationDto) {
+    return this.integrations.update(u, id, dto);
   }
 
   @Delete(":id")

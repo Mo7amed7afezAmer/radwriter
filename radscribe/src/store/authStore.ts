@@ -112,6 +112,14 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
     clearTokens();
     cacheUser(null);
+    // PHI hygiene on shared workstations: cached patient rows (names, MRNs)
+    // and the draft pointer must not outlive the session
+    try {
+      window.localStorage.removeItem("radscribe-local-patients");
+      window.localStorage.removeItem("rs_draft_report_id");
+    } catch {
+      /* storage unavailable */
+    }
     set({ status: "unauthenticated", user: null, offline: false });
   },
 

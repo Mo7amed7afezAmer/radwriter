@@ -6,7 +6,7 @@ import { parseTemplateText } from "@/lib/template-parse";
 import { templatesApi, toTemplateSection } from "@/services/templates.api";
 import { useReportStore, makeTemplate } from "@/store/reportStore";
 import { useUiStore } from "@/store/uiStore";
-import { NetworkError } from "@/lib/api/client";
+import { ApiError, NetworkError } from "@/lib/api/client";
 import TemplateDocEditor from "./TemplateDocEditor";
 import type { Template, TemplateSection } from "@/types";
 
@@ -90,6 +90,9 @@ export default function TemplateUpload({
       if (err instanceof NetworkError) {
         notify("Start the backend to read .docx — or paste the content");
         setStep("paste");
+      } else if (err instanceof ApiError) {
+        // the server now says exactly why (too large / not a docx / corrupt)
+        notify(err.message);
       } else {
         notify("Could not read that document");
       }

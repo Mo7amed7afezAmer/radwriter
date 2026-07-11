@@ -5,6 +5,7 @@ import { useReportStore } from "@/store/reportStore";
 import { useEditorRegistry } from "./editor-context";
 import type { ReportSection, Finding, FindingItem } from "@/types";
 import { unwrapTextBox, wrapTextBox } from "@/lib/text-box";
+import { sanitizeHtml } from "@/lib/sanitize";
 
 // EditableFinding — renders a whole finding (bullet + organ + colon + text) as
 // ONE rich contentEditable, so the bullet and colon are real, selectable text: a
@@ -126,8 +127,10 @@ export default function EditableFinding({
   const setFindingHeading = useReportStore((s) => s.setFindingHeading);
   const setFindingItemText = useReportStore((s) => s.setFindingItemText);
 
+  // item.text is untrusted HTML (template/AI-sourced) — sanitize before it
+  // ever reaches innerHTML below
   const html = useMemo(
-    () => serialize(grouped, finding.region, item.text, glyph, scale),
+    () => sanitizeHtml(serialize(grouped, finding.region, item.text, glyph, scale)),
     [grouped, finding.region, item.text, glyph, scale]
   );
 

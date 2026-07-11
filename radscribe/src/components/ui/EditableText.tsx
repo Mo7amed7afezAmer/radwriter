@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { useEditorRegistry } from "@/components/editor/editor-context";
+import { sanitizeHtml } from "@/lib/sanitize";
 
 interface Props {
   value: string;
@@ -36,7 +37,10 @@ export default function EditableText({
     const el = ref.current;
     if (!el || focused.current) return;
     if (rich) {
-      if (el.innerHTML !== value) el.innerHTML = value || "";
+      // template/report HTML is untrusted (may originate from uploaded docs
+      // or shared templates) — sanitize at the innerHTML trust boundary
+      const clean = sanitizeHtml(value || "");
+      if (el.innerHTML !== clean) el.innerHTML = clean;
     } else if (el.innerText !== value) {
       el.innerText = value || "";
     }

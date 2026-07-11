@@ -20,9 +20,10 @@ export function htmlToText(html: string): string {
   if (typeof document === "undefined") {
     return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   }
-  const el = document.createElement("div");
-  el.innerHTML = html;
-  return (el.textContent || el.innerText || "").trim();
+  // DOMParser parses inert: unlike innerHTML on a detached element, it never
+  // loads images or runs event handlers embedded in untrusted markup.
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  return (doc.body.textContent || "").trim();
 }
 
 export function escapeHtml(s: string): string {

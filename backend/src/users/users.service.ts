@@ -47,22 +47,30 @@ export class UsersService {
   }
 
   async create(dto: CreateUserDto, actorId: string) {
-    const existing = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    const email = dto.email.toLowerCase(); // one canonical form everywhere
+    const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) throw new ConflictException("A user with this email already exists");
 
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
     const roleId = await this.roleId(dto.role);
-    const user = await this.prisma.user.create({
-      data: {
-        email: dto.email,
-        name: dto.name,
-        passwordHash,
-        mustChangePassword: true,
-        roles: { create: { roleId } },
-      },
-      select: USER_SELECT,
-    });
-    this.audit.log(actorId, "create", "user", { targetId: user.id, email: dto.email, role: dto.role });
+    let user;
+    try {
+      user = await this.prisma.user.create({
+        data: {
+          email,
+          name: dto.name,
+          passwordHash,
+          mustChangePassword: true,
+          roles: { create: { roleId } },
+        },
+        select: USER_SELECT,
+      });
+    } catch (err: any) {
+      if (err?.code === "P2002")
+        throw new ConflictException("A user with this email already exists");
+      throw err;
+    }
+    this.audit.log(actorId, "create", "user", { targetId: user.id, email, role: dto.role });
     return toPublic(user);
   }
 
@@ -93,7 +101,7 @@ export class UsersService {
       ops.push(
         this.prisma.refreshToken.updateMany({
           where: { userId: id, revoked: false },
-          data: { revoked: true },
+          data: { revoked: true, revokedAt: new Date() },
         })
       );
     }
@@ -111,6 +119,19 @@ export class UsersService {
     if (id === actorId) throw new BadRequestException("You cannot delete your own account");
     const user = await this.prisma.user.findUnique({ where: { id } });
     if (!user) throw new NotFoundException("User not found");
+
+    // Medical reports are a retention obligation — a user with reports (or
+    // patients) can only be deactivated, never hard-deleted. The DB FK is
+    // RESTRICT as a backstop; this check gives a human-readable error first.
+    const [reportCount, patientCount] = await Promise.all([
+      this.prisma.report.count({ where: { ownerId: id } }),
+      this.prisma.patient.count({ where: { ownerId: id } }),
+    ]);
+    if (reportCount > 0 || patientCount > 0)
+      throw new ConflictException(
+        "This user has reports or patients on record and cannot be deleted — deactivate the account instead"
+      );
+
     await this.prisma.user.delete({ where: { id } });
     this.audit.log(actorId, "delete", "user", { targetId: id, email: user.email });
     return { ok: true };

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Check, Keyboard, CornerDownRight } from "lucide-react";
+import { Check, Keyboard, CornerDownRight, Plus } from "lucide-react";
 import MicrophoneButton, { type MicPhase } from "./MicrophoneButton";
 import AudioWave from "./AudioWave";
 import TemplateSelector from "@/components/templates/TemplateSelector";
@@ -62,6 +62,7 @@ export default function DictationPanel() {
   const mode = useReportStore((s) => s.mode);
   const setMode = useReportStore((s) => s.setMode);
   const insertStructured = useReportStore((s) => s.insertStructured);
+  const newReport = useReportStore((s) => s.newReport);
 
   const workflow = useUiStore((s) => s.workflow);
   const setWorkflow = useUiStore((s) => s.setWorkflow);
@@ -234,12 +235,26 @@ export default function DictationPanel() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* Template label + selector */}
-      <div
-        className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-[0.08em]"
-        style={{ color: "var(--text-subtle)" }}
-      >
-        Template
+      {/* Template label + New (reset the editor for a fresh template pick) */}
+      <div className="mb-2 flex items-center justify-between px-1">
+        <div
+          className="text-[11px] font-semibold uppercase tracking-[0.08em]"
+          style={{ color: "var(--text-subtle)" }}
+        >
+          Template
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            newReport();
+            notify("Editor reset — pick a template to start");
+          }}
+          title="Reset the editor and start a new report"
+          className="inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition hover:bg-[var(--hover)]"
+          style={{ color: "var(--accent)" }}
+        >
+          <Plus size={12} /> New
+        </button>
       </div>
       <TemplateSelector />
 

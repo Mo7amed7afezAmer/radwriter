@@ -3,6 +3,7 @@ import {
   UnauthorizedException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
@@ -14,6 +15,14 @@ import { AuditService } from "../common/audit.service";
 import { AccountTypeValue } from "./dto";
 
 const BCRYPT_ROUNDS = 12;
+
+// Compared against when the email doesn't exist, so a login miss costs the
+// same as a hit — no user-enumeration via response timing.
+const DUMMY_HASH = bcrypt.hashSync("timing-equalizer-not-a-real-password", BCRYPT_ROUNDS);
+
+// A refresh-token replay this soon after rotation is two tabs racing, not
+// theft — reject it without nuking the user's whole session family.
+const ROTATION_GRACE_MS = 30_000;
 
 // Self-service signups always land in the regular reporting role; ADMIN stays
 // operator-granted only.
@@ -105,17 +114,26 @@ export class AuthService {
       },
     });
 
+    // opportunistic pruning: drop this user's long-expired rows so the table
+    // doesn't grow without bound (a global sweep also runs periodically)
+    this.prisma.refreshToken
+      .deleteMany({ where: { userId, expiresAt: { lt: new Date() } } })
+      .catch(() => undefined);
+
     return { accessToken, refreshToken };
   }
 
   async login(email: string, password: string) {
-    const user = await this.prisma.user.findUnique({ where: { email } });
+    const user = await this.prisma.user.findUnique({
+      where: { email: email.toLowerCase() },
+    });
+    // always run the compare — a miss must cost the same as a hit (timing)
+    const ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
     if (!user) throw new UnauthorizedException("Invalid credentials");
     if (!user.passwordHash)
       throw new UnauthorizedException(
         "This account uses Google sign-in — use the Google button"
       );
-    const ok = await bcrypt.compare(password, user.passwordHash);
     if (!ok) throw new UnauthorizedException("Invalid credentials");
     if (!user.active) throw new UnauthorizedException("Account is deactivated");
 
@@ -138,23 +156,36 @@ export class AuthService {
     accountType: AccountTypeValue;
     organizationName?: string;
   }) {
+    if (!this.config.get<boolean>("auth.allowRegistration"))
+      throw new ForbiddenException(
+        "Self-registration is disabled on this server — ask your administrator for an account"
+      );
+
     const email = input.email.toLowerCase();
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) throw new ConflictException("An account with this email already exists");
 
     const roleId = await this.signupRoleId();
     const passwordHash = await bcrypt.hash(input.password, BCRYPT_ROUNDS);
-    const user = await this.prisma.user.create({
-      data: {
-        email,
-        name: input.name,
-        passwordHash,
-        accountType: input.accountType,
-        organizationName:
-          input.accountType === "ORGANIZATION" ? input.organizationName ?? null : null,
-        roles: { create: { roleId } },
-      },
-    });
+    let user;
+    try {
+      user = await this.prisma.user.create({
+        data: {
+          email,
+          name: input.name,
+          passwordHash,
+          accountType: input.accountType,
+          organizationName:
+            input.accountType === "ORGANIZATION" ? input.organizationName ?? null : null,
+          roles: { create: { roleId } },
+        },
+      });
+    } catch (err: any) {
+      // two concurrent registrations with the same email — the unique index wins
+      if (err?.code === "P2002")
+        throw new ConflictException("An account with this email already exists");
+      throw err;
+    }
 
     const { roles, permissions } = await this.userClaims(user.id);
     const tokens = await this.issueTokens(user.id, user.email, roles, permissions);
@@ -248,12 +279,34 @@ export class AuthService {
     }
     const tokenHash = this.hashToken(refreshToken);
     const stored = await this.prisma.refreshToken.findFirst({
-      where: { userId: payload.sub, tokenHash, revoked: false },
+      where: { userId: payload.sub, tokenHash },
     });
-    if (!stored) throw new UnauthorizedException("Refresh token revoked");
+    if (!stored || stored.expiresAt < new Date())
+      throw new UnauthorizedException("Refresh token revoked");
 
-    // rotate: revoke the used token, issue a fresh pair
-    await this.prisma.refreshToken.update({ where: { id: stored.id }, data: { revoked: true } });
+    // Atomic rotation: of N concurrent calls presenting the same token, exactly
+    // one flips revoked=false→true and wins; the rest fall through to the
+    // reuse-detection branch below.
+    const rotated = await this.prisma.refreshToken.updateMany({
+      where: { id: stored.id, revoked: false },
+      data: { revoked: true, revokedAt: new Date() },
+    });
+    if (rotated.count === 0) {
+      const revokedAgoMs = stored.revokedAt
+        ? Date.now() - stored.revokedAt.getTime()
+        : Number.POSITIVE_INFINITY;
+      if (revokedAgoMs > ROTATION_GRACE_MS) {
+        // Replay of a long-revoked token = stolen token (OWASP): revoke the
+        // user's entire session family so the thief's pair dies too.
+        await this.prisma.refreshToken.updateMany({
+          where: { userId: payload.sub, revoked: false },
+          data: { revoked: true, revokedAt: new Date() },
+        });
+        this.audit.log(payload.sub, "refresh-reuse-detected", "auth");
+      }
+      throw new UnauthorizedException("Refresh token revoked");
+    }
+
     const { roles, permissions } = await this.userClaims(payload.sub);
     return this.issueTokens(payload.sub, payload.email, roles, permissions);
   }
@@ -264,7 +317,7 @@ export class AuthService {
     const tokenHash = this.hashToken(refreshToken);
     const result = await this.prisma.refreshToken.updateMany({
       where: { tokenHash, revoked: false },
-      data: { revoked: true },
+      data: { revoked: true, revokedAt: new Date() },
     });
     if (result.count > 0) {
       const stored = await this.prisma.refreshToken.findFirst({ where: { tokenHash } });
@@ -294,7 +347,7 @@ export class AuthService {
       // revoke every session — other devices must log in again
       this.prisma.refreshToken.updateMany({
         where: { userId, revoked: false },
-        data: { revoked: true },
+        data: { revoked: true, revokedAt: new Date() },
       }),
     ]);
     this.audit.log(userId, "change-password", "auth");

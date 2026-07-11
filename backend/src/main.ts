@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
+import { NestExpressApplication } from "@nestjs/platform-express";
 import { ValidationPipe } from "@nestjs/common";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import { Logger, LoggerErrorInterceptor } from "nestjs-pino";
@@ -21,7 +22,16 @@ async function bootstrap() {
     }
   }
 
-  const app = await NestFactory.create(AppModule, { cors: false, bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    cors: false,
+    bufferLogs: true,
+  });
+
+  // Caddy is the single trusted hop in front of the API. Without this, every
+  // request appears to come from the proxy's IP — the per-IP rate limiter
+  // degrades into one shared bucket for the whole site and logs record the
+  // wrong client address.
+  app.set("trust proxy", 1);
 
   app.useLogger(app.get(Logger));
   app.useGlobalInterceptors(new LoggerErrorInterceptor());
@@ -64,7 +74,7 @@ async function bootstrap() {
   }
 
   const port = parseInt(process.env.PORT || "4000", 10);
-  await app.listen(port);
+  await app.listen(port, "0.0.0.0");
   app.get(Logger).log(`RadScribe API on http://localhost:${port}/api${isProd ? "" : "  (docs: /docs)"}`);
 }
 

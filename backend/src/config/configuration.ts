@@ -7,6 +7,11 @@ export default () => ({
     accessTtl: process.env.JWT_ACCESS_TTL || "15m",
     refreshTtl: process.env.JWT_REFRESH_TTL || "7d",
   },
+  auth: {
+    // self-service signup switch — set ALLOW_REGISTRATION=false to make the
+    // instance invite-only (accounts then come from the admin Users page)
+    allowRegistration: (process.env.ALLOW_REGISTRATION ?? "true") !== "false",
+  },
   google: {
     // OAuth client id used to verify Google Sign-In ID tokens (empty = disabled)
     clientId: process.env.GOOGLE_CLIENT_ID || "",

@@ -111,6 +111,7 @@ model User {
   auditLogs     AuditLog[]
   notifications Notification[]
   reportEvents  ReportEvent[]
+  patients      Patient[]
 }
 
 model Role {
@@ -150,15 +151,20 @@ model RolePermission {
 }
 
 model RefreshToken {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   userId    String
   tokenHash String
   expiresAt DateTime
-  revoked   Boolean  @default(false)
-  createdAt DateTime @default(now())
+  revoked   Boolean   @default(false)
+  // when it was revoked — lets reuse-detection tell a benign concurrent
+  // refresh (two tabs racing, seconds apart) from actual token theft
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  // refresh/logout look tokens up by hash — must stay indexed as the table grows
+  @@index([tokenHash])
 }
 
 // ---------------- Templates (dynamic section model) ----------------
@@ -218,7 +224,9 @@ model Report {
   status           ReportStatus    @default(DRAFT)
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
-  owner            User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  // Restrict: signed medical reports are a retention obligation — deleting a
+  // user must fail loudly while their reports exist (deactivate instead).
+  owner            User            @relation(fields: [ownerId], references: [id], onDelete: Restrict)
   patient          Patient?        @relation(fields: [patientId], references: [id])
   sections         ReportSection[]
   items            ReportItem[]
@@ -354,8 +362,11 @@ model Integration {
 }
 
 // ---------------- Patients ----------------
+// Tenancy: every patient row belongs to the user who created it. All queries
+// MUST filter by ownerId — patients are PHI and are never shared across accounts.
 model Patient {
   id               String        @id @default(uuid())
+  ownerId          String
   mrn              String
   name             String
   dob              String?
@@ -366,5 +377,8 @@ model Patient {
   status           String?
   source           PatientSource @default(LOCAL)
   createdAt        DateTime      @default(now())
+  owner            User          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
   reports          Report[]
+
+  @@index([ownerId])
 }

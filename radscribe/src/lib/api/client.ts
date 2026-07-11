@@ -109,7 +109,13 @@ export async function tryRefresh(): Promise<boolean> {
       );
       setTokens(data.accessToken, data.refreshToken);
       return true;
-    } catch {
+    } catch (err) {
+      if (err instanceof NetworkError) return false; // offline ≠ invalid session
+      // Refresh tokens rotate atomically server-side: when two tabs race, one
+      // loses. If the stored token changed while we were refreshing, the other
+      // tab already rotated it — adopt that session instead of logging out.
+      const current = getRefreshToken();
+      if (current && current !== refreshToken) return true;
       clearTokens();
       return false;
     } finally {

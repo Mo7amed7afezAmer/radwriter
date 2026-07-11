@@ -9,10 +9,15 @@ import {
   reportsApi,
   type BackendSection,
   type BackendItem,
+  type ReportContent,
 } from "@/services/reports.api";
 import { NetworkError } from "@/lib/api/client";
-import { htmlToText } from "@/lib/utils";
 import type { ReportSection } from "@/types";
+
+// The backend draft this browser is writing to. Persisted so a page reload
+// keeps saving into the SAME row instead of provisioning a fresh draft per
+// load (which used to accumulate abandoned rows without bound).
+const DRAFT_KEY = "rs_draft_report_id";
 
 function toBackendSections(sections: ReportSection[]): BackendSection[] {
   return sections.map((s, i) => ({
@@ -55,9 +60,19 @@ function buildItems(sections: ReportSection[]): BackendItem[] {
   return items;
 }
 
-// useReportSync (§13). Provisions a fresh backend draft on auth and whenever
-// reportNonce changes, then debounced-saves on every store change. Fully
-// resilient: backend offline → keep editing locally.
+function currentContent(): ReportContent {
+  const { sections, clinicalInfo } = useReportStore.getState();
+  return {
+    clinicalInfo: clinicalInfo || "",
+    sections: toBackendSections(sections),
+    items: buildItems(sections),
+  };
+}
+
+// useReportSync (§13). Attaches to the persisted backend draft on auth (or
+// provisions one), provisions a FRESH draft when the user starts a new report
+// (reportNonce), then debounce-saves on every store change through the atomic
+// /content endpoint. Fully resilient: backend offline → keep editing locally.
 export function useReportSync() {
   const status = useAuthStore((s) => s.status);
   const notify = useUiStore((s) => s.notify);
@@ -65,15 +80,42 @@ export function useReportSync() {
   const savedOnceRef = useRef(false);
   const offlineRef = useRef(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // saves are serialized: never two in flight, latest state always wins
+  const savingRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const prevNonceRef = useRef<number | null>(null);
 
-  // Provision a new draft on auth + nonce change.
   const reportNonce = useReportStore((s) => s.reportNonce);
   useEffect(() => {
     if (status !== "authenticated") return;
+    // first run after mount/auth = reattach; a nonce CHANGE = "New report"
+    const isNewReport =
+      prevNonceRef.current !== null && prevNonceRef.current !== reportNonce;
+    prevNonceRef.current = reportNonce;
+
     let cancelled = false;
     (async () => {
+      const content = currentContent();
       try {
-        const { sections, clinicalInfo, getTemplate } = useReportStore.getState();
+        // Reuse this browser's existing draft unless the user explicitly
+        // started a new report.
+        const stored = !isNewReport ? window.localStorage.getItem(DRAFT_KEY) : null;
+        if (stored) {
+          try {
+            await reportsApi.setContent(stored, content);
+            if (!cancelled) {
+              reportIdRef.current = stored;
+              offlineRef.current = false;
+            }
+            return;
+          } catch (err) {
+            if (err instanceof NetworkError) throw err;
+            // 404 (deleted) / 409 (signed) → this draft is done; provision fresh
+            window.localStorage.removeItem(DRAFT_KEY);
+          }
+        }
+
+        const { getTemplate, clinicalInfo } = useReportStore.getState();
         const tpl = getTemplate();
         const created = await reportsApi.create({
           studyDescription: tpl?.name || "Report",
@@ -83,8 +125,8 @@ export function useReportSync() {
         });
         if (cancelled) return;
         reportIdRef.current = created.id;
-        await reportsApi.setSections(created.id, toBackendSections(sections));
-        await reportsApi.setItems(created.id, buildItems(sections));
+        window.localStorage.setItem(DRAFT_KEY, created.id);
+        await reportsApi.setContent(created.id, content);
         offlineRef.current = false;
       } catch (err) {
         if (err instanceof NetworkError) offlineRef.current = true;
@@ -96,23 +138,32 @@ export function useReportSync() {
     };
   }, [status, reportNonce]);
 
-  // Debounced save on store changes.
+  // Debounced save on store changes — one atomic request, never two in flight.
   useEffect(() => {
     if (status !== "authenticated") return;
     const save = async () => {
       const id = reportIdRef.current;
       if (!id) return;
-      const { sections, clinicalInfo } = useReportStore.getState();
+      if (savingRef.current) {
+        // a save is running — remember to re-save the (newer) state after it
+        dirtyRef.current = true;
+        return;
+      }
+      savingRef.current = true;
       try {
-        await reportsApi.update(id, { clinicalInfo: clinicalInfo || "" });
-        await reportsApi.setSections(id, toBackendSections(sections));
-        await reportsApi.setItems(id, buildItems(sections));
+        await reportsApi.setContent(id, currentContent());
         if (!savedOnceRef.current) {
           savedOnceRef.current = true;
           notify("Report saved to server");
         }
       } catch {
         // offline → keep local
+      } finally {
+        savingRef.current = false;
+        if (dirtyRef.current) {
+          dirtyRef.current = false;
+          void save();
+        }
       }
     };
 

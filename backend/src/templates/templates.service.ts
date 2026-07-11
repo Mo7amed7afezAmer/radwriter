@@ -1,8 +1,11 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
+  PayloadTooLargeException,
+  UnsupportedMediaTypeException,
 } from "@nestjs/common";
 import * as mammoth from "mammoth";
 import { PrismaService } from "../prisma/prisma.service";
@@ -82,23 +85,25 @@ export class TemplatesService {
     private audit: AuditService
   ) {}
 
+  // Failures are REAL errors (413/415/400) — an oversized or corrupt docx must
+  // be distinguishable from a legitimately empty one, so the client can tell
+  // the user what actually happened.
   async extract(fileBase64: string): Promise<{ text: string }> {
+    const buffer = Buffer.from(fileBase64, "base64");
+    if (buffer.length > 15 * 1024 * 1024) {
+      this.logger.warn(`docx extract rejected: ${buffer.length} bytes`);
+      throw new PayloadTooLargeException("Document is too large (max 15 MB)");
+    }
+    // docx is a zip container (magic = PK)
+    if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+      throw new UnsupportedMediaTypeException("Not a .docx document");
+    }
     try {
-      const buffer = Buffer.from(fileBase64, "base64");
-      // sanity limits: a report template docx is small; reject anything huge
-      // and anything that isn't a zip container (docx magic = PK)
-      if (buffer.length > 15 * 1024 * 1024) {
-        this.logger.warn(`docx extract rejected: ${buffer.length} bytes`);
-        return { text: "" };
-      }
-      if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
-        return { text: "" };
-      }
       const result = await mammoth.extractRawText({ buffer });
       return { text: result.value || "" };
     } catch (err) {
       this.logger.error(`docx extract failed: ${(err as Error).message}`);
-      return { text: "" };
+      throw new BadRequestException("Could not read the document — is it a valid .docx?");
     }
   }
 

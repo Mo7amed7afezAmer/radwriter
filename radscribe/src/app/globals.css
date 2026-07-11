@@ -10,25 +10,6 @@
    Cards + report editor = --panel / --page (white / gray).
    Accent: teal-green in light, emerald in dark. */
 
-:root {
-  --beige: #f5f1ea;
-  --beige-hover: #ece6db;
-  --canvas: #ffffff;
-  --ink: #1f2422;
-  --ink-soft: #6b7370;
-  --accent: #0f6b5c;
-  --on-accent: #ffffff;
-}
-
-.dark {
-  --beige: #212523;
-  --beige-hover: #2b302d;
-  --canvas: #161918;
-  --ink: #e9e7e2;
-  --ink-soft: #979d99;
-  --accent: #3aa38c;
-  --on-accent: #10201c;
-}
 
 :root {
   --canvas:#f5f1ea; --panel:#ffffff; --panel-2:#ece6db; --page:#ffffff;
@@ -43,7 +24,18 @@
 }
 
 .dark {
-  --canvas:#0a0a0b; --panel:#1a1a1c; --panel-2:#202022; --page:#242428;
+  --canvas:#282c32; --panel:#131314; --panel-2:#202022; --page:#131314;
+  --text:#f5f5f7; --text-muted:#a1a1a6; --text-subtle:#7d7d83;
+  --accent:#34d399; --accent-soft:rgba(52,211,153,.16);
+  --abnormal:#fbbf24; --abnormal-soft:rgba(251,191,36,.12); --abnormal-bar:#f59e0b;
+  --hover:rgba(255,255,255,.06); --active:rgba(255,255,255,.1); --ring:rgba(255,255,255,.09);
+  --handle:#46464b;
+  --shadow-card:0 1px 2px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.5);
+  --shadow-pop:0 10px 34px rgba(0,0,0,.55);
+  --shadow-float:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.45);
+}
+.dark {
+  --canvas:#1f1f1e; --panel:#262626; --panel-2:#1f1f1e; --page:#262626;
   --text:#f5f5f7; --text-muted:#a1a1a6; --text-subtle:#7d7d83;
   --accent:#34d399; --accent-soft:rgba(52,211,153,.16);
   --abnormal:#fbbf24; --abnormal-soft:rgba(251,191,36,.12); --abnormal-bar:#f59e0b;

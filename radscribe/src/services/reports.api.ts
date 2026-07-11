@@ -31,6 +31,12 @@ export interface BackendItem {
   orderIndex: number;
 }
 
+export interface ReportContent {
+  clinicalInfo?: string;
+  sections: BackendSection[];
+  items: BackendItem[];
+}
+
 export const reportsApi = {
   create: (dto: CreateReportDto) =>
     apiFetch<{ id: string }>("/reports", { method: "POST", body: dto }),
@@ -40,6 +46,18 @@ export const reportsApi = {
     apiFetch<void>(`/reports/${id}/sections`, { method: "PUT", body: { sections } }),
   setItems: (id: string, items: BackendItem[]) =>
     apiFetch<void>(`/reports/${id}/items`, { method: "PUT", body: { items } }),
+  // one call, one transaction — the autosave path
+  setContent: (id: string, content: ReportContent) =>
+    apiFetch<void>(`/reports/${id}/content`, { method: "PUT", body: content }),
   sign: (id: string) => apiFetch<void>(`/reports/${id}/sign`, { method: "POST" }),
-  list: () => apiFetch<any[]>("/reports"),
+  get: (id: string) => apiFetch<any>(`/reports/${id}`),
+  list: (opts: { take?: number; cursor?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.take) q.set("take", String(opts.take));
+    if (opts.cursor) q.set("cursor", opts.cursor);
+    const qs = q.toString();
+    return apiFetch<{ reports: any[]; nextCursor: string | null }>(
+      `/reports${qs ? `?${qs}` : ""}`
+    );
+  },
 };

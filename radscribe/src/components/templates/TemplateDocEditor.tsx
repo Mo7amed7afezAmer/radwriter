@@ -54,14 +54,21 @@ interface WSection {
 
 // ---- working <-> template conversion ----------------------------------------
 
-function toChild(seed: TemplateFindingSeed): WChild {
-  // one nested level is editable; deeper descendants are flattened into the text
-  const deeper = (seed.children || [])
-    .map((c) => `${c.region ? `${c.region}: ` : ""}${c.normalText}`.trim())
-    .filter(Boolean)
-    .join("; ");
-  const normal = [seed.normalText, ...(seed.subpoints || []), deeper].filter(Boolean).join("; ");
-  return { key: uid("tc"), region: seed.region || "", normalText: normal };
+// Flatten one seed's descendants into editable sub-rows WITHOUT losing content:
+// each nested finding stays its own row (deeper levels keep their path in the
+// label, "Upper lobe · Apex"), and each parameter line ("EF: __%") becomes its
+// own row right under its parent instead of being mashed into the text.
+function childRows(seed: TemplateFindingSeed, prefix = ""): WChild[] {
+  const label = [prefix, seed.region].filter(Boolean).join(" · ");
+  const rows: WChild[] = [];
+  if (seed.normalText || label) {
+    rows.push({ key: uid("tc"), region: label, normalText: seed.normalText || "" });
+  }
+  for (const sp of seed.subpoints || []) {
+    if (sp.trim()) rows.push({ key: uid("tc"), region: "", normalText: sp.trim() });
+  }
+  for (const c of seed.children || []) rows.push(...childRows(c, label));
+  return rows;
 }
 
 function toWorking(sections: TemplateSection[]): WSection[] {
@@ -78,7 +85,12 @@ function toWorking(sections: TemplateSection[]): WSection[] {
       key: uid("tf"),
       region: f.region || "",
       normalText: f.normalText || "",
-      children: (f.children || []).map(toChild),
+      children: [
+        ...(f.subpoints || [])
+          .filter((sp) => sp.trim())
+          .map((sp) => ({ key: uid("tc"), region: "", normalText: sp.trim() })),
+        ...(f.children || []).flatMap((c) => childRows(c)),
+      ],
     })),
   }));
 }
@@ -234,7 +246,9 @@ function FindingRow({
                     <Inline
                       value={c.region}
                       onCommit={(v) => onChildPatch(ci, { region: v })}
-                      placeholder="Sub-region"
+                      // parameter rows ("EF: __%") carry their label in the text —
+                      // don't render the region placeholder in front of them
+                      placeholder={c.normalText && !c.region ? undefined : "Sub-region"}
                       className="font-semibold"
                     />
                     {c.region && <span className="font-semibold">: </span>}
