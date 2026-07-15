@@ -12,7 +12,7 @@ export default function Header({
   actions?: ReactNode;
 }) {
   return (
-    <div className="mb-5 flex items-end gap-3">
+    <div className="mb-5 flex gap-3 pt-4 pb-4 px-6" style={{justifyContent: "space-between", alignItems: "center"}}>
       <div>
         <h1 className="text-[22px] font-semibold tracking-tight" style={{ color: "var(--text)" }}>
           {title}
@@ -23,7 +23,7 @@ export default function Header({
           </p>
         )}
       </div>
-      {actions && <div className="ml-auto flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex items-center gap-2">{actions}</div>}
     </div>
   );
 }

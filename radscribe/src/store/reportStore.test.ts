@@ -1,6 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useReportStore } from "@/store/reportStore";
+import { aiApi } from "@/services/ai.api";
 import type { StructureResult, Template } from "@/types";
+
+// The whole-report impression call is mocked: tests prime it per case (AI
+// success vs offline fallback) — no network in unit tests.
+vi.mock("@/services/ai.api", () => ({ aiApi: { impression: vi.fn() } }));
 
 // Behavior locked in across builds (see RADSCRIBE-REBUILD-PROMPT-v2 §11/§12):
 // region routing, abnormal-replaces-normal, one consolidated paragraph per
@@ -157,14 +162,37 @@ describe("insertStructured", () => {
     expect(item.impression).toBe("Suspicious for metastasis.");
   });
 
-  it("folds impression into the bullet when there is no conclusion section (combined)", () => {
+  it("folds impression into the bullet after an ellipsis when there is no conclusion section (combined)", () => {
     loadFresh(TPL_NO_CONCLUSION);
     useReportStore.getState().insertStructured([
       R({ region: "Liver", text: "Liver lesion.", impression: "Suspicious for metastasis.", abnormal: true }),
     ]);
     const item = byRegion("Liver").items[0];
-    expect(item.text).toContain("Suspicious for metastasis.");
+    expect(item.text).toContain("Liver lesion … Suspicious for metastasis.");
     expect(item.impression).toBeUndefined();
+  });
+
+  it("combined mode: a finding without an interpretation stays as-is (no ellipsis)", () => {
+    loadFresh(TPL_NO_CONCLUSION);
+    useReportStore.getState().insertStructured([
+      R({ region: "Liver", text: "Mild hepatomegaly.", impression: "", abnormal: true }),
+    ]);
+    const item = byRegion("Liver").items[0];
+    expect(item.text).toBe("Mild hepatomegaly.");
+  });
+
+  it("combined mode: drops an impression that merely restates the finding", () => {
+    loadFresh(TPL_NO_CONCLUSION);
+    useReportStore.getState().insertStructured([
+      R({
+        region: "Liver",
+        text: "A 12 mm hypodense lesion in the right hepatic lobe is noted.",
+        impression: "12 mm hypodense lesion in the right hepatic lobe.",
+        abnormal: true,
+      }),
+    ]);
+    const item = byRegion("Liver").items[0];
+    expect(item.text).toBe("A 12 mm hypodense lesion in the right hepatic lobe is noted.");
   });
 
   it("replace mode is idempotent: re-applying a transcript yields one paragraph per region", () => {
@@ -180,11 +208,34 @@ describe("insertStructured", () => {
     expect(byRegion("Heart and Vessels").items).toHaveLength(1);
   });
 
-  it("auto-derives the flagged conclusion from abnormal impressions", () => {
+  it("dictation does NOT rebuild the conclusion; Generate sends the whole report to the AI", async () => {
     useReportStore.getState().insertStructured([
       R({ region: "Liver", text: "Liver lesion.", impression: "Suspicious lesion.", abnormal: true }),
     ]);
+    let impression = useReportStore.getState().sections.find((s) => s.id === "sec-impression")!;
+    // untouched by the dictation take — generated once, after all findings
+    expect(impression.html).toBe("<p>No acute abnormality.</p>");
+
+    vi.mocked(aiApi.impression).mockResolvedValueOnce([
+      "Suspicious hepatic lesion — further work-up recommended.",
+    ]);
+    await useReportStore.getState().regenerateImpression();
+    expect(aiApi.impression).toHaveBeenCalledWith(expect.stringContaining("Liver lesion."));
+    impression = useReportStore.getState().sections.find((s) => s.id === "sec-impression")!;
+    expect(impression.html).toContain("Suspicious hepatic lesion");
+  });
+
+  it("falls back to local literal-glyph bullet derivation when the AI is unreachable — never a numbered list", async () => {
+    useReportStore.getState().insertStructured([
+      R({ region: "Liver", text: "Liver lesion.", impression: "Suspicious lesion.", abnormal: true }),
+      R({ region: "Heart", text: "Cardiomegaly.", impression: "Cardiomegaly.", abnormal: true }),
+    ]);
+    vi.mocked(aiApi.impression).mockRejectedValueOnce(new Error("offline"));
+    await useReportStore.getState().regenerateImpression();
     const impression = useReportStore.getState().sections.find((s) => s.id === "sec-impression")!;
-    expect(impression.html).toContain("Suspicious lesion.");
+    expect(impression.html).not.toContain("<ol>");
+    // one bullet paragraph per impression line, using an insertable glyph the
+    // prose editor continues on Enter (same behavior as findings bullets)
+    expect(impression.html).toMatch(/<p>[•◦▪▲–] Suspicious lesion\.<\/p><p>[•◦▪▲–] Cardiomegaly\.<\/p>/);
   });
 });

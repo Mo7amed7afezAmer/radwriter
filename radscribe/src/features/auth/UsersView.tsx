@@ -31,7 +31,7 @@ export default function UsersView() {
     <PageContainer>
       <Header title="Account" subtitle="Your RadScribe identity, security, and team." />
 
-      <div className="rounded-2xl p-5" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
+      <div className="rounded-2xl p-6" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
         <div className="flex items-center gap-4">
           <span className="grid h-14 w-14 place-items-center rounded-2xl" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
             <CircleUserRound size={28} />

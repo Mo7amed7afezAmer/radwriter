@@ -24,7 +24,7 @@ export default function PageContainer({
       className="h-screen overflow-y-auto bg-[var(--page)]"
       style={{ borderTopLeftRadius: 24 }}
     >
-      <div className="mx-auto w-full max-w-7xl px-2 py-2">
+      <div className="w-full max-w-7xlzzz">
         {children}
       </div>
     </main>

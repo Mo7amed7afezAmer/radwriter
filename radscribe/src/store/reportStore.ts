@@ -12,6 +12,8 @@ import type {
 } from "@/types";
 import { SEED_TEMPLATES } from "@/data/templates";
 import { uid, slug, escapeHtml, htmlToText } from "@/lib/utils";
+import { bulletGlyph, INSERT_BULLET_GLYPHS } from "@/lib/bullets";
+import { aiApi } from "@/services/ai.api";
 import { templatesApi } from "@/services/templates.api";
 import { usersApi } from "@/services/users.api";
 import { useAuthStore } from "@/store/authStore";
@@ -76,14 +78,17 @@ function loadSettings(): ReportSettings {
       window.localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const merged = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-    // guard against unknown persisted structuring modes
-    if (!["verbatim", "concise", "academic"].includes(merged.defaultMode)) {
-      merged.defaultMode = "concise";
-    }
+    normalizeMode(merged);
     return merged;
   } catch {
     return DEFAULT_SETTINGS;
   }
+}
+
+// Guard against unknown persisted structuring modes (the removed "academic"
+// and "personal" presets fold into "concise").
+function normalizeMode(s: ReportSettings) {
+  if (!["verbatim", "concise"].includes(s.defaultMode)) s.defaultMode = "concise";
 }
 
 function saveSettings(s: ReportSettings) {
@@ -156,6 +161,19 @@ function buildSections(template: Template): ReportSection[] {
 
 // ---- Impression derivation (§9, §11) ----------------------------------------
 
+// The literal glyph impression lines are bulleted with: the user's finding
+// bullet when it is one of the insertable glyphs (so the prose editor's
+// BulletText behavior applies — Enter continues the bullet, Tab indents —
+// exactly like bullets in the findings section), else "•".
+function impressionGlyph(): string {
+  try {
+    const g = bulletGlyph(useReportStore.getState().settings.findingBullet);
+    return (INSERT_BULLET_GLYPHS as readonly string[]).includes(g) ? g : "•";
+  } catch {
+    return "•"; // store not initialized yet
+  }
+}
+
 function deriveImpression(sections: ReportSection[], normalImpression?: string): string {
   const lines: string[] = [];
   for (const sec of sections) {
@@ -171,15 +189,51 @@ function deriveImpression(sections: ReportSection[], normalImpression?: string):
   if (lines.length === 0) {
     return `<p>${escapeHtml(normalImpression || "No acute abnormality.")}</p>`;
   }
-  return `<ol>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ol>`;
+  // Bulleted lines (not numbered) — literal glyphs, same as findings bullets.
+  const glyph = impressionGlyph();
+  return lines.map((l) => `<p>${glyph} ${escapeHtml(l)}</p>`).join("");
 }
 
+// Local, offline fallback used only when the AI impression call fails — the
+// impression is normally generated ONCE from the whole report (see
+// regenerateImpression), never rebuilt after each dictation take.
 function reDeriveConclusions(sections: ReportSection[]): ReportSection[] {
   return sections.map((s) =>
     s.kind === "prose" && s.isConclusion
       ? { ...s, html: deriveImpression(sections, s.normalImpression) }
       : s
   );
+}
+
+// Serialize the live report to plain text for the whole-report impression call.
+// The conclusion section itself is excluded so a previous impression is never
+// fed back into the next one.
+function reportPlainText(sections: ReportSection[], clinicalInfo: string): string {
+  const parts: string[] = [];
+  if (clinicalInfo.trim()) parts.push(`Clinical information:\n${clinicalInfo.trim()}`);
+  for (const sec of sections) {
+    if (sec.kind === "prose") {
+      if (sec.isConclusion) continue;
+      const t = htmlToText(sec.html || "").trim();
+      if (t) parts.push(`${sec.name}:\n${t}`);
+      continue;
+    }
+    const lines: string[] = [];
+    for (const f of sec.findings || []) {
+      for (const it of f.items) {
+        const t = htmlToText(it.text).trim();
+        if (!t) continue;
+        const head = f.region ? `${f.region}: ` : "";
+        lines.push(`- ${head}${t}${f.abnormal ? " [abnormal]" : ""}`);
+      }
+      for (const sp of f.subpoints || []) {
+        const t = htmlToText(sp.text).trim();
+        if (t) lines.push(`  · ${t}`);
+      }
+    }
+    if (lines.length) parts.push(`${sec.name}:\n${lines.join("\n")}`);
+  }
+  return parts.join("\n\n");
 }
 
 // True when the report has a dedicated conclusion/impression section. When it
@@ -196,12 +250,19 @@ function hasConclusionSection(sections: ReportSection[]): boolean {
 
 // Fold a finding's conclusion (impression line) into its own text so finding +
 // conclusion read as one bullet — used only for combined sections (above).
+// Convention: description … interpretation (ellipsis separator). Not every
+// finding gets an interpretation, and one that merely restates the description
+// is dropped (the model is told to send interpretation-only phrases; this is
+// the safety net against repetition).
 function withConclusion(text: string, impression?: string): string {
   const t = text.trim();
-  const imp = (impression || "").trim();
+  const imp = (impression || "").trim().replace(/^[.…\s]+/, "");
   if (!imp || t.toLowerCase().includes(imp.toLowerCase())) return t;
-  const sep = /[.!?]["')\]]?$/.test(t) ? " " : ". ";
-  return `${t}${sep}${imp}`;
+  const tWords = new Set(t.toLowerCase().match(/[a-z0-9]+/g) || []);
+  const impWords = (imp.toLowerCase().match(/[a-z0-9]+/g) || []).filter((w) => w.length > 2);
+  const repeated = impWords.filter((w) => tWords.has(w)).length;
+  if (impWords.length > 0 && repeated / impWords.length > 0.7) return t;
+  return `${t.replace(/[.\s]+$/, "")} … ${imp}`;
 }
 
 // Match a dictated region to an existing finding's region so an abnormal finding
@@ -228,6 +289,11 @@ function matchFindingByRegion(findings: Finding[], region: string): Finding | un
   }
   return undefined;
 }
+
+// Sections that conventionally sit at the top of a report (before findings)
+// when the radiologist dictates them into existence.
+const HEADER_SECTION_RE =
+  /^(clinical history|history|indication|comparison|technique|examination|protocol|contrast)$/i;
 
 // ---- Store -------------------------------------------------------------------
 
@@ -293,7 +359,9 @@ interface ReportState {
 
   // dictation
   insertStructured: (results: StructureResult[], opts?: { replace?: boolean }) => void;
-  regenerateImpression: () => void;
+  // whole-report AI impression (once, after all findings are dictated);
+  // resolves true when the AI wrote it, false on local fallback
+  regenerateImpression: () => Promise<boolean>;
   regenerateFindings: () => void;
 
   // settings / mode
@@ -397,7 +465,7 @@ export const useReportStore = create<ReportState>((set, get) => {
             : sec
         );
         return {
-          sections: reDeriveConclusions(restored),
+          sections: restored,
           past: s.past.slice(0, -1),
           future: [...s.future, s.sections],
         };
@@ -429,9 +497,7 @@ export const useReportStore = create<ReportState>((set, get) => {
         .then(({ settings }) => {
           if (!settings) return;
           const merged = { ...get().settings, ...(settings as Partial<ReportSettings>) };
-          if (!["verbatim", "concise", "academic"].includes(merged.defaultMode)) {
-            merged.defaultMode = "concise";
-          }
+          normalizeMode(merged);
           saveSettings(merged);
           set({ settings: merged, mode: merged.defaultMode });
         })
@@ -594,38 +660,32 @@ export const useReportStore = create<ReportState>((set, get) => {
     deleteFinding: (sectionId, findingId) =>
       set((s) => ({
         ...snap(s, `delfnd:${findingId}`),
-        sections: reDeriveConclusions(
-          updateSection(s.sections, sectionId, (sec) =>
-            sec.findings
-              ? { ...sec, findings: sec.findings.filter((f) => f.id !== findingId) }
-              : sec
-          )
+        sections: updateSection(s.sections, sectionId, (sec) =>
+          sec.findings
+            ? { ...sec, findings: sec.findings.filter((f) => f.id !== findingId) }
+            : sec
         ),
       })),
 
     deleteFindingItem: (sectionId, findingId, itemId) =>
       set((s) => ({
         ...snap(s, `delitem:${itemId}`),
-        sections: reDeriveConclusions(
-          updateFinding(s.sections, sectionId, findingId, (f) =>
-            f.items.length <= 1
-              ? f
-              : { ...f, items: f.items.filter((it) => it.id !== itemId) }
-          )
+        sections: updateFinding(s.sections, sectionId, findingId, (f) =>
+          f.items.length <= 1
+            ? f
+            : { ...f, items: f.items.filter((it) => it.id !== itemId) }
         ),
       })),
 
     revertFinding: (sectionId, findingId) =>
       set((s) => ({
         ...snap(s, `revert:${findingId}`),
-        sections: reDeriveConclusions(
-          updateFinding(s.sections, sectionId, findingId, (f) => ({
-            ...f,
-            abnormal: false,
-            score: undefined,
-            items: [{ id: uid("itm"), text: f.normalText }],
-          }))
-        ),
+        sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
+          ...f,
+          abnormal: false,
+          score: undefined,
+          items: [{ id: uid("itm"), text: f.normalText }],
+        })),
       })),
 
     reorderFindings: (sectionId, oldIndex, newIndex) =>
@@ -699,6 +759,35 @@ export const useReportStore = create<ReportState>((set, get) => {
             const tsec = tpl?.sections.find((t) => t.id === sec.id);
             return { ...sec, findings: (tsec?.findings || []).map(buildFinding) };
           });
+        }
+
+        // ---- voice-created sections: the radiologist explicitly dictated a
+        //      section heading that is not in the template ("Comparison: …",
+        //      "Clinical history: …") → create that prose section. Header-type
+        //      sections slot in before the first findings section; anything
+        //      else goes before the conclusion (or at the end). ----
+        for (const r of results) {
+          if (r.kind !== "prose" || !r.newSection || !r.text.trim()) continue;
+          const name = (r.sectionName || "").trim();
+          if (!name) continue;
+          const existing = sections.find(
+            (x) => x.name.toLowerCase() === name.toLowerCase()
+          );
+          if (existing) {
+            r.sectionId = existing.id; // a previous take already created it
+            continue;
+          }
+          const sec: ReportSection = { id: uid("sec"), name, kind: "prose", html: "" };
+          let at = sections.length;
+          if (HEADER_SECTION_RE.test(name)) {
+            const f = sections.findIndex((x) => x.kind === "findings");
+            if (f >= 0) at = f;
+          } else {
+            const c = sections.findIndex((x) => x.kind === "prose" && x.isConclusion);
+            if (c >= 0) at = c;
+          }
+          sections.splice(at, 0, sec);
+          r.sectionId = sec.id;
         }
 
         const proseSections = sections.filter((x) => x.kind === "prose");
@@ -820,12 +909,47 @@ export const useReportStore = create<ReportState>((set, get) => {
           }
         }
 
-        sections = reDeriveConclusions(sections);
+        // NOTE: the impression/conclusion section is intentionally NOT rebuilt
+        // here — it is generated once from the whole report when the
+        // radiologist finishes dictating (regenerateImpression), and a
+        // dictated "Impression: …" routed above must not be overwritten.
         return { ...history, sections, structured: true };
       }),
 
-    regenerateImpression: () =>
-      set((s) => ({ sections: reDeriveConclusions(s.sections) })),
+    // Generate the impression ONCE from the WHOLE report — standards-based and
+    // concise (backend /ai/impression). Called when the radiologist finishes
+    // dictating findings, never per dictation take. Falls back to the local
+    // per-finding derivation when the AI is unreachable.
+    regenerateImpression: async () => {
+      const st = get();
+      if (!st.sections.some((x) => x.kind === "prose" && x.isConclusion)) return false;
+      let html: string | null = null;
+      try {
+        const lines = await aiApi.impression(reportPlainText(st.sections, st.clinicalInfo));
+        if (lines.length) {
+          const hasAbnormal = st.sections.some(
+            (x) => x.kind === "findings" && (x.findings || []).some((f) => f.abnormal)
+          );
+          // a lone normal statement stays a plain paragraph; conclusions are
+          // bulleted with the same literal glyph as the findings section
+          const glyph = impressionGlyph();
+          html =
+            lines.length === 1 && !hasAbnormal
+              ? `<p>${escapeHtml(lines[0])}</p>`
+              : lines.map((l) => `<p>${glyph} ${escapeHtml(l)}</p>`).join("");
+        }
+      } catch {
+        /* offline / AI down → local fallback below */
+      }
+      set((s) => ({
+        sections: html
+          ? s.sections.map((sec) =>
+              sec.kind === "prose" && sec.isConclusion ? { ...sec, html } : sec
+            )
+          : reDeriveConclusions(s.sections),
+      }));
+      return html !== null;
+    },
 
     regenerateFindings: () => {
       const tpl = get().getTemplate();

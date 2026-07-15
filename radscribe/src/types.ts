@@ -10,7 +10,7 @@ export type { BulletShape, ListStyle };
 
 export type SectionKind = "prose" | "findings";
 
-export type DictationMode = "verbatim" | "concise" | "academic";
+export type DictationMode = "verbatim" | "concise";
 
 // ---- Template model (§8a) ----------------------------------
 
@@ -114,6 +114,9 @@ export interface StructureResult {
   text: string;
   impression?: string;
   abnormal: boolean;
+  // the radiologist explicitly dictated a section heading not in the template
+  // (e.g. "Comparison: …") — insertStructured creates that section
+  newSection?: boolean;
 }
 
 // ---- Auth / patients / integrations ------------------------

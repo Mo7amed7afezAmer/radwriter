@@ -9,7 +9,7 @@ import {
 import { JwtService } from "@nestjs/jwt";
 import { ConfigService } from "@nestjs/config";
 import * as bcrypt from "bcryptjs";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { PrismaService } from "../prisma/prisma.service";
 import { AuditService } from "../common/audit.service";
 import { AccountTypeValue } from "./dto";
@@ -99,8 +99,11 @@ export class AuthService {
       { sub: userId, email, roles, permissions, type: "access" },
       { secret: accessSecret, expiresIn: this.config.get<string>("jwt.accessTtl") } as any
     );
+    // jti makes every refresh token unique: two tokens minted for the same user
+    // within the same second would otherwise be byte-identical (same sub/iat/exp),
+    // hash-collide in the store, and trip rotation/reuse detection falsely.
     const refreshToken = await this.jwt.signAsync(
-      { sub: userId, email, type: "refresh" },
+      { sub: userId, email, type: "refresh", jti: randomUUID() },
       { secret: refreshSecret, expiresIn: this.config.get<string>("jwt.refreshTtl") } as any
     );
 
@@ -278,8 +281,10 @@ export class AuthService {
       throw new UnauthorizedException("Invalid refresh token");
     }
     const tokenHash = this.hashToken(refreshToken);
+    // prefer an active row if legacy (pre-jti) duplicates share this hash
     const stored = await this.prisma.refreshToken.findFirst({
       where: { userId: payload.sub, tokenHash },
+      orderBy: [{ revoked: "asc" }, { createdAt: "desc" }],
     });
     if (!stored || stored.expiresAt < new Date())
       throw new UnauthorizedException("Refresh token revoked");

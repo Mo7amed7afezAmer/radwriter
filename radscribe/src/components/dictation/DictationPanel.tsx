@@ -17,7 +17,6 @@ import type { DictationMode } from "@/types";
 const STYLE_MODES: { id: DictationMode; label: string; desc: string }[] = [
   { id: "verbatim", label: "Verbatim", desc: "Keep my words — fix grammar & punctuation only" },
   { id: "concise", label: "Concise", desc: "Short, standard radiology phrasing" },
-  { id: "academic", label: "Academic", desc: "Formal teaching style" },
 ];
 
 const WORKFLOWS: { id: DictationWorkflow; label: string }[] = [
@@ -230,7 +229,7 @@ export default function DictationPanel() {
     setTyped("");
   };
 
-  const activeStyle = STYLE_MODES.find((m) => m.id === mode)!;
+  const activeStyle = STYLE_MODES.find((m) => m.id === mode) ?? STYLE_MODES[1];
   const review = workflow === "review";
 
   return (
@@ -296,7 +295,7 @@ export default function DictationPanel() {
         <Segmented options={WORKFLOWS} value={workflow} onChange={setWorkflow} />
       </div>
 
-      {/* Style toggle: Verbatim · Concise · Academic */}
+      {/* Style toggle: Verbatim · Concise */}
       <div className="mt-2">
         <Segmented options={STYLE_MODES} value={mode} onChange={setMode} />
       </div>

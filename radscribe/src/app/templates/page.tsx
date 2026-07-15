@@ -121,7 +121,7 @@ function ActionBtn({
       )}
       style={
         tone === "primary"
-          ? { background: "var(--accent)" }
+          ? { background: "var(--accent-2)", color: "var(--page)" }
           : {
               borderColor: "var(--ring)",
               color: tone === "danger" ? "var(--abnormal)" : "var(--text)",
@@ -200,9 +200,9 @@ export default function TemplatesPage() {
   return (
     <PageContainer>
       <div className="flex h-screen flex-col">
-        {/* ---- header ---- */}
-        <div className="shrink-0 border-b pb-4" style={{ borderColor: "var(--ring)" }}>
-          <div className="mx-auto flex max-w-6xl items-start justify-between gap-4">
+        {/* ---- header ----    */}
+        <div className="shrink-0 pt-4 pb-4 px-6">
+          <div className="mx-auto flex max-w-6xlzzz items-start justify-between gap-4">
             <div>
               <h1 className="text-[22px] font-semibold tracking-tight" style={{ color: "var(--text)" }}>
                 Templates
@@ -222,8 +222,8 @@ export default function TemplatesPage() {
         </div>
 
         {/* ---- scrolling card grid ---- */}
-        <div className="flex-1 overflow-auto py-6">
-          <div className="mx-auto max-w-6xl">
+        <div className="flex-1 overflow-auto p-6">
+          <div className="mx-auto max-w-6xlzzz">
             {sorted.length === 0 ? (
               <div className="rounded-2xl py-16 text-center text-[13px]" style={{ color: "var(--text-subtle)" }}>
                 No templates yet
@@ -238,10 +238,9 @@ export default function TemplatesPage() {
                   return (
                     <div
                       key={t.id}
-                      className="flex flex-col rounded-2xl border p-4 transition hover:-translate-y-0.5"
+                      className="flex flex-col rounded-2xl p-4 transition hover:-translate-y-0.5"
                       style={{
-                        background: "var(--panel)",
-                        borderColor: "var(--ring)",
+                        background: "var(--canvas)",
                         boxShadow: "var(--shadow-card)",
                       }}
                     >
@@ -261,7 +260,7 @@ export default function TemplatesPage() {
                             {t.global && (
                               <span
                                 className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
-                                style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                                style={{ background: "var(--accent-soft)", color: "var(--accent)", display: "none" }}
                               >
                                 <Globe size={10} /> Starter
                               </span>

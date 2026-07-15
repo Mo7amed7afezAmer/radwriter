@@ -64,7 +64,7 @@ export default function PatientsPage() {
       />
 
       {showForm && (
-        <div className="animate-in mb-4 rounded-2xl p-4" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
+        <div className="animate-in mb-4 rounded-2xl p-6" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <Inp label="Name" v={form.name} on={(v) => setForm({ ...form, name: v })} />
             <Inp label="MRN" v={form.mrn} on={(v) => setForm({ ...form, mrn: v })} />
@@ -83,7 +83,7 @@ export default function PatientsPage() {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-2xl" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
+      <div className="overflow-hidden rounded-2xl m-6" style={{ background: "var(--canvas)", boxShadow: "var(--shadow-card)" }}>
         {loading ? (
           <div className="px-5 py-10 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>Loading worklist…</div>
         ) : patients.length === 0 ? (

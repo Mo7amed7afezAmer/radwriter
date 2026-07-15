@@ -12,7 +12,6 @@ import type { DictationMode, ReportSection, StructureResult } from "@/types";
 const MODE_ENUM: Record<DictationMode, string> = {
   verbatim: "VERBATIM",
   concise: "CONCISE",
-  academic: "ACADEMIC",
 };
 
 export interface CurrentFindingDescriptor {
@@ -118,5 +117,15 @@ export const aiApi = {
       },
     });
     return Array.isArray(res?.results) ? res.results : [];
+  },
+
+  // Whole-report impression — called once, when the radiologist finishes
+  // dictating all findings (never per take). Returns concise statement lines.
+  async impression(report: string, reportId?: string): Promise<string[]> {
+    const res = await apiFetch<{ lines: string[] }>("/ai/impression", {
+      method: "POST",
+      body: { report, reportId },
+    });
+    return Array.isArray(res?.lines) ? res.lines.filter(Boolean) : [];
   },
 };

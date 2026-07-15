@@ -2,7 +2,7 @@ import { Body, Controller, Post } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Throttle } from "@nestjs/throttler";
 import { AiService } from "./ai.service";
-import { TranscribeDto, StructureDto } from "./dto";
+import { TranscribeDto, StructureDto, ImpressionDto } from "./dto";
 import { CurrentUser, JwtUser } from "../common/decorators";
 
 @ApiTags("ai")
@@ -21,5 +21,11 @@ export class AiController {
   @Post("structure")
   structure(@CurrentUser() u: JwtUser, @Body() dto: StructureDto) {
     return this.ai.structure(dto, u.id);
+  }
+
+  // Whole-report impression — called once, after all findings are dictated.
+  @Post("impression")
+  impression(@CurrentUser() u: JwtUser, @Body() dto: ImpressionDto) {
+    return this.ai.impression(dto, u.id);
   }
 }

@@ -175,8 +175,7 @@ function AbnormalControls({
   const revertFinding = useReportStore((s) => s.revertFinding);
   const deleteFinding = useReportStore((s) => s.deleteFinding);
   if (!finding.abnormal) {
-    // Manually added rows (no template normal to revert to) can still be removed.
-    if (finding.normalText !== "") return null;
+    // Every finding row can be removed — template normals included.
     return (
       <div className="ml-auto flex items-center gap-1">
         <button

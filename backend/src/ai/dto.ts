@@ -73,6 +73,19 @@ export class SectionDescriptorDto {
   subpoints?: SubpointDescriptorDto[];
 }
 
+// The complete report as plain text — the impression is generated from the
+// WHOLE report once the radiologist finishes dictating, not per take.
+export class ImpressionDto {
+  @IsString()
+  @MaxLength(TRANSCRIPT_MAX)
+  report: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  reportId?: string;
+}
+
 export class StructureDto {
   @IsString()
   @MaxLength(TRANSCRIPT_MAX)

@@ -34,6 +34,9 @@ export interface StructuredResult {
   text: string;
   impression: string;
   abnormal: boolean;
+  // true when the radiologist explicitly dictated a section heading that is not
+  // in the template (e.g. "Comparison: …") — the client creates that section
+  newSection?: boolean;
 }
 
 const TRANSCRIBE_PROMPT = `You are a medical speech-to-text engine for radiology. Transcribe the audio faithfully and never add or omit clinical content. Convert spoken numbers/units to standard form ("one point four centimeters" -> "1.4 cm", "T two weighted" -> "T2-weighted", "L four L five" -> "L4-L5"). Correct obvious anatomy/pathology mis-recognitions. Remove fillers (uh/um/er) and false starts, but apply dictated punctuation commands. Output ONLY the transcribed text. If there is no intelligible speech, output an empty string.`;
@@ -48,13 +51,17 @@ const STRUCTURE_PROMPT = `You are an expert radiologist's reporting assistant. Y
   • region = one of that section's regions (case-insensitive) when grouped, a concise conventional heading if grouped but unmatched, or "" when the section is flat. text = the finding prose; impression = concise single line ("" for normal); abnormal = bool.
 - STANDARD ORDER: write each finding following conventional radiology descriptor order — size/dimensions → shape/morphology → margins → internal characteristics (attenuation/density/echogenicity/signal/enhancement) → the named lesion/structure → anatomic location → additional qualifiers (relationship to adjacent structures, associated findings). Use standard numeric/unit form; never the word "impression" in text.
 - NUMERALS: write established medical entities with Roman numerals where that is the convention — cranial nerves I-XII (e.g. "CN VII"), Couinaud hepatic segments I-VIII (e.g. "segment VIII"), and tumor/anatomic stages (e.g. "stage III"). Keep Arabic numerals for measurements, counts, scores/classifications (e.g. BI-RADS 4), and vertebral/spinal levels (e.g. L4-L5).
-Use the section names verbatim — never invent or rename sections, and never emit a section not in the provided list. Apply the writing STYLE — verbatim (keep wording, fix grammar/punctuation/numbers), concise (short standard phrasing), academic (formal teaching style). Never fabricate. Output must satisfy the schema.`;
+- COMMAS: do NOT insert commas between stacked descriptors within one finding — radiology convention chains them without commas: "a well-defined rounded hypodense lesion", NOT "a well-defined, rounded, hypodense lesion". Use a comma only where genuinely required: between distinct findings, clauses, or items of an enumeration.
+- FINDINGS FIDELITY: emit a finding ONLY for what the radiologist actually dictated or what is clearly evident from their words — never add findings, measurements, diagnoses, or recommendations of your own.
+- COMBINED REPORTS (the section list has NO impression/conclusion/opinion section): each finding then carries its own interpretation — the client appends the "impression" to the finding text after an ellipsis, as "finding description … interpretation". In that case: set impression to ONLY the interpretation/diagnosis phrase (e.g. "likely a simple cortical cyst" or "denoting spondylotic changes") and NEVER repeat the finding's description, measurements, or location in it; for an ambiguous/indeterminate finding end the impression with "For clinical correlation." or "For further work up."; and NOT every finding needs one — leave impression "" unless the radiologist stated an interpretation or one is clearly evident.
+- NEW DICTATED SECTIONS: when the radiologist EXPLICITLY speaks a section heading that is NOT in the provided list — e.g. "Comparison: none available", "Clinical history: flank pain", "Recommendation: follow-up in 6 months" — emit that content as kind:"prose" with sectionId:"", newSection:true, and sectionName = the conventional title of the dictated section (e.g. "Comparison", "Clinical History"). Create a section ONLY when its name is actually spoken as a heading; never invent one from ordinary findings content, and always route to an existing section when one matches.
+Use the section names verbatim — never rename sections, and never emit a section not in the provided list except via the NEW DICTATED SECTIONS rule. Apply the writing STYLE — verbatim (keep wording, fix grammar/punctuation/numbers), concise (short standard phrasing). Never fabricate. Output must satisfy the schema.`;
 
 // Detailed descriptor-ordering + presence-verb ruleset applied ONLY for the
-// CONCISE and ACADEMIC styles (user-provided). It governs HOW each findings
-// result's `text` and `impression` are phrased; it does NOT change the JSON
-// routing/schema contract above (no free-form list — one finding per result).
-const DESCRIPTOR_RULES = `=== DESCRIPTOR ORDERING & PHRASING (apply for the CONCISE and ACADEMIC styles) ===
+// CONCISE style (user-provided). It governs HOW each findings result's `text`
+// and `impression` are phrased; it does NOT change the JSON routing/schema
+// contract above (no free-form list — one finding per result).
+const DESCRIPTOR_RULES = `=== DESCRIPTOR ORDERING & PHRASING (apply for the CONCISE style) ===
 When writing each findings result's "text", rewrite the radiologist's raw, unordered notes as clean report sentences with the descriptive features arranged in the correct, conventional order. Do NOT add, infer, or remove clinical information — only reorder, phrase, and structure what is given. If a descriptor is not provided, omit its slot; never invent values, sizes, or diagnoses.
 
 RULE 1 — PRESENCE VERB: when declaring a positive/abnormal finding exists, attach a presence verb to mark that it exists in the images — "is identified", "is noted", or "is seen" (plural "are identified / are noted / are seen") — placed after the descriptive phrase, e.g. "A spiculated mass lesion … is noted" or "Minimal joint effusion is seen". Do NOT use a presence verb on normal/clearance statements (keep "Normal …" / "No evidence of …"). Match the radiologist's preferred verb if their notes show one; otherwise default to "is noted".
@@ -71,7 +78,25 @@ Use these finding-type-specific orders when they apply (append the presence verb
 - Lymph nodes: presence/number → size/enlargement → station/location → are noted → recommendation
 - Normal structure (clearance line): structure → normality assertion (size/shape/position/signal) → explicit negative (NO presence verb)
 
-IMPRESSION: for each abnormal/actionable finding, put a concise single-line summary in that finding's "impression" field — restating only the abnormal/actionable finding + diagnosis + any classification (e.g. BI-RADS) + recommendation. Normal findings have impression "". Keep the radiologist's own terminology throughout.`;
+IMPRESSION — only when the section list HAS a dedicated impression/conclusion/opinion section. Impressions in that section follow standard radiology practice — they answer the clinical question, they do not re-describe the images:
+- VERY CONCISE: one short professional diagnostic statement per finding that earns one — the diagnosis or most-likely interpretation plus only what changes management: relevant classification (e.g. BI-RADS 4), comparison trend, or a recommendation. e.g. "Right L4-L5 paracentral disc protrusion compressing the right L5 nerve root." — never a rewrite of the finding sentence.
+- WHAT MATTERS: state only clinically significant/actionable conclusions. DROP descriptive detail that does not alter management — exact sizes, margins, signal/density characteristics, and anatomy already implied by the diagnosis.
+- NOT EVERY FINDING gets an impression: incidental clearly benign findings and normal findings get impression "". Only findings that are clinically significant, actionable, or answer the clinical indication earn a line. PREFER OMISSION when in doubt — e.g. a simple cyst, a tiny non-obstructing calculus, or mild degenerative change gets NO impression unless it addresses the clinical indication or the radiologist flags it.
+- Use accepted certainty language ("consistent with", "likely", "suspicious for"); recommend further work-up or clinical correlation only when genuinely warranted.
+When there is NO impression/conclusion/opinion section, the COMBINED REPORTS rule above governs instead: impression is the interpretation phrase only, with no restatement. Keep the radiologist's own terminology throughout.`;
+
+// Writes the IMPRESSION from the COMPLETE report — called once, when the
+// radiologist finishes dictating findings (not per dictation take), so the
+// impression synthesizes the whole case.
+const IMPRESSION_PROMPT = `You are an expert radiologist writing the IMPRESSION/CONCLUSION of a report. You receive the COMPLETE report (clinical information, technique, findings). Write the impression to radiology-practice standard, based on the WHOLE report:
+- VERY CONCISE: a few short professional diagnostic statements — the diagnosis or most-likely interpretation plus only what changes management (classification e.g. BI-RADS, recommendation). NEVER re-describe the findings: no margins or signal/density detail, and NO MEASUREMENTS AT ALL — refer to a lesion without its size ("right upper lobe mass", not "3.2 cm right upper lobe mass"); the sizes live in the findings section.
+- WHAT MATTERS IN THE CASE: only clinically significant/actionable conclusions, ordered by clinical importance; answer the clinical question/indication when one is given. Not every finding earns a line — OMIT incidental clearly benign findings entirely (simple cysts, calcified granulomas, tiny non-obstructing calculi, mild degenerative change); do not even mention them as "incidental" unless they address the indication or the radiologist flagged them.
+- SYNTHESIZE across the whole report: when several findings belong to one process (e.g. a mass with nodal and pleural involvement), state the unified conclusion once instead of listing each finding separately.
+- Use accepted certainty language ("consistent with", "likely", "suspicious for"); recommend further work-up or clinical correlation only when genuinely warranted.
+- NO COMPARISON WORDS ("stable", "unchanged", "new", "increased") unless the report itself states a comparison with a prior study.
+- If the report is essentially normal, return a single standard normal statement (e.g. "No acute abnormality.").
+- NEVER invent findings, measurements, or history that are not in the report; keep the radiologist's own terminology.
+Return a JSON array of impression statements (strings) — one statement per element, NO numbering and NO bullet characters (the client renders the bullets).`;
 
 const TEMPLATE_ANALYZE_PROMPT = `You are a radiology reporting template analyst. You receive the raw text of a radiologist's report template (from a Word document or pasted text). Return an ORDERED JSON array describing its sections, preserving each section's name VERBATIM. PRESERVE THE RADIOLOGIST'S STYLE — section order, headings, organ-grouping, bullet/numbering style, and any placeholders/reusable fields. For each section:
 - Decide kind: "prose" for a free-text narrative section; "findings" for a section that lists anatomy/organ findings.
@@ -321,6 +346,35 @@ export class GeminiService {
     return text;
   }
 
+  // Generate the impression from the COMPLETE report text (called once, after
+  // all findings are dictated). Returns one concise statement per element.
+  async generateImpression(report: string): Promise<string[]> {
+    const data = await this.call({
+      systemInstruction: { parts: [{ text: IMPRESSION_PROMPT }] },
+      contents: [{ role: "user", parts: [{ text: `Report:\n"""${report}"""` }] }],
+      generationConfig: {
+        temperature: 0.2,
+        thinkingConfig: { thinkingLevel: "low" },
+        responseMimeType: "application/json",
+        responseSchema: { type: "ARRAY", items: { type: "STRING" } },
+      },
+    });
+    const raw = this.extractText(data);
+    let parsed: any;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      const m = raw.match(/\[[\s\S]*\]/);
+      parsed = m ? JSON.parse(m[0]) : [];
+    }
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((l: any) => String(l ?? "").trim())
+      // strip any numbering/bullets the model slips in — the client renders them
+      .map((l: string) => l.replace(/^\s*(?:\d+[.)-]\s*|[•◦▪▫–—-]\s+)/, "").trim())
+      .filter(Boolean);
+  }
+
   async structure(
     transcript: string,
     mode: string,
@@ -356,8 +410,8 @@ export class GeminiService {
 
     const userMessage = `Writing style: ${mode}\nSections:\n${sectionList}\n\nTranscript:\n"""${transcript}"""`;
 
-    // Concise & academic styles get the detailed descriptor-ordering + presence-
-    // verb ruleset; verbatim keeps the lean "keep my words" guidance.
+    // The concise style gets the detailed descriptor-ordering + presence-verb
+    // ruleset; verbatim keeps the lean "keep my words" guidance.
     const systemPrompt =
       mode === "verbatim" ? STRUCTURE_PROMPT : `${STRUCTURE_PROMPT}\n\n${DESCRIPTOR_RULES}`;
 
@@ -382,6 +436,7 @@ export class GeminiService {
               text: { type: "STRING" },
               impression: { type: "STRING" },
               abnormal: { type: "BOOLEAN" },
+              newSection: { type: "BOOLEAN" },
             },
             required: ["sectionName", "kind", "region", "findingId", "text", "abnormal"],
           },
@@ -421,6 +476,8 @@ export class GeminiService {
         text: String(r.text || ""),
         impression: String(r.impression || ""),
         abnormal: !!r.abnormal,
+        // only meaningful for prose results that matched no existing section
+        newSection: !!r.newSection && !byName,
       };
     });
   }

@@ -89,13 +89,13 @@ export default function IntegrationsPage() {
         subtitle="Connection-ready for EHR, RIS, PACS and generic endpoints. Report Send routes through these adapters."
       />
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 px-6">
         {CATALOG.map((c) => {
           const existing = byType(c.type);
           const Icon = c.icon;
           const isEditing = editingType === c.type;
           return (
-            <div key={c.type} className="rounded-2xl p-4" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
+            <div key={c.type} className="rounded-2xl p-4" style={{ background: "var(--canvas)", boxShadow: "var(--shadow-card)" }}>
               <div className="flex items-center gap-3">
                 <span className="grid h-10 w-10 place-items-center rounded-xl" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
                   <Icon size={19} />
@@ -153,7 +153,7 @@ export default function IntegrationsPage() {
         })}
       </div>
 
-      <p className="mt-4 text-[12px]" style={{ color: "var(--text-subtle)" }}>
+      <p className="mt-4 text-[12px] p-6" style={{ color: "var(--text-subtle)" }}>
         Credentials are stored encrypted server-side and never returned in plaintext. Each type has a typed adapter
         (test / fetchWorklist / pushReport) so a real system can be wired in without UI or schema changes.
       </p>

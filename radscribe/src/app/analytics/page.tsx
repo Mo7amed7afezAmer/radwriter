@@ -38,11 +38,11 @@ export default function AnalyticsPage() {
     <PageContainer>
       <Header title="Analytics" subtitle="Reporting throughput and quality at a glance." />
 
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4 p-6">
         {STATS.map((s) => {
           const Icon = s.icon;
           return (
-            <div key={s.label} className="rounded-2xl p-4" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
+            <div key={s.label} className="rounded-2xl p-4" style={{ background: "var(--canvas)", boxShadow: "var(--shadow-card)" }}>
               <div className="flex items-center justify-between">
                 <span className="grid h-9 w-9 place-items-center rounded-xl" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
                   <Icon size={17} />
@@ -56,7 +56,7 @@ export default function AnalyticsPage() {
         })}
       </div>
 
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3 px-6">
         <div className="rounded-2xl p-5 lg:col-span-2" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
           <h3 className="mb-4 text-[14px] font-semibold" style={{ color: "var(--text)" }}>Reports this week</h3>
           <div className="flex h-44 items-end gap-3">

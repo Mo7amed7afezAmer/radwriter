@@ -24,7 +24,7 @@ import type { DictationMode, BulletShape } from "@/types";
 
 const FONTS = ["Georgia", "Times New Roman", "Calibri", "Arial", "Helvetica", "System"];
 const SIZES = [12, 13, 14, 15, 16, 18, 20];
-const MODES: DictationMode[] = ["verbatim", "concise", "academic"];
+const MODES: DictationMode[] = ["verbatim", "concise"];
 
 // ---- settings categories (the left sidebar) --------------------------------
 type CatId = "formatting" | "bullets" | "signature" | "dictation" | "appearance" | "account";
@@ -313,7 +313,7 @@ export default function SettingsModal() {
 
               {active === "dictation" && (
                 <Card>
-                  <Row label="Default structuring mode" hint="Verbatim keeps your words; Concise uses standard phrasing; Academic uses a formal teaching style">
+                  <Row label="Default structuring mode" hint="Verbatim keeps your words; Concise uses standard phrasing">
                     {sel(settings.defaultMode, (v) => patchSettings({ defaultMode: v as DictationMode }), MODES.map((m) => ({ value: m, label: m[0].toUpperCase() + m.slice(1) })))}
                   </Row>
                   <PttBindings />

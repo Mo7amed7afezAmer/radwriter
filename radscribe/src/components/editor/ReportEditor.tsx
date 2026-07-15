@@ -15,6 +15,8 @@ export default function ReportEditor() {
   const sections = useReportStore((s) => s.sections);
   const settings = useReportStore((s) => s.settings);
 
+  console.log(sections)
+
   const fontFamily =
     settings.fontFamily === "System"
       ? "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"

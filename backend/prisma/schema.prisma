@@ -27,7 +27,6 @@ enum ReportStatus {
 enum DictationMode {
   VERBATIM
   CONCISE
-  ACADEMIC
 }
 
 enum DictationStatus {
