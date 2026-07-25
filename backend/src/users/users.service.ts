@@ -8,6 +8,7 @@ import * as bcrypt from "bcryptjs";
 import { PrismaService } from "../prisma/prisma.service";
 import { AuditService } from "../common/audit.service";
 import { AssignableRole, CreateUserDto, UpdateUserDto } from "./dto";
+import { SubscriptionProvisioningService } from "../billing/subscription-provisioning.service";
 
 const BCRYPT_ROUNDS = 12;
 
@@ -30,7 +31,11 @@ function toPublic(u: any) {
 
 @Injectable()
 export class UsersService {
-  constructor(private prisma: PrismaService, private audit: AuditService) {}
+  constructor(
+    private prisma: PrismaService,
+    private audit: AuditService,
+    private subscriptions: SubscriptionProvisioningService
+  ) {}
 
   private async roleId(name: AssignableRole): Promise<string> {
     const role = await this.prisma.role.findUnique({ where: { name } });
@@ -38,15 +43,16 @@ export class UsersService {
     return role.id;
   }
 
-  async list() {
+  async list(actor: { organizationId: string }) {
     const users = await this.prisma.user.findMany({
+      where: { organizationId: actor.organizationId },
       select: USER_SELECT,
       orderBy: { createdAt: "asc" },
     });
     return users.map(toPublic);
   }
 
-  async create(dto: CreateUserDto, actorId: string) {
+  async create(dto: CreateUserDto, actor: { id: string; organizationId: string }) {
     const email = dto.email.toLowerCase(); // one canonical form everywhere
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) throw new ConflictException("A user with this email already exists");
@@ -55,29 +61,34 @@ export class UsersService {
     const roleId = await this.roleId(dto.role);
     let user;
     try {
-      user = await this.prisma.user.create({
-        data: {
-          email,
-          name: dto.name,
-          passwordHash,
-          mustChangePassword: true,
-          roles: { create: { roleId } },
-        },
-        select: USER_SELECT,
+      user = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.user.create({
+          data: {
+            email,
+            name: dto.name,
+            passwordHash,
+            organizationId: actor.organizationId,
+            mustChangePassword: true,
+            roles: { create: { roleId } },
+          },
+          select: USER_SELECT,
+        });
+        await this.subscriptions.createFreeForUser(tx, created.id);
+        return created;
       });
     } catch (err: any) {
       if (err?.code === "P2002")
         throw new ConflictException("A user with this email already exists");
       throw err;
     }
-    this.audit.log(actorId, "create", "user", { targetId: user.id, email, role: dto.role });
+    this.audit.log(actor.id, "create", "user", { targetId: user.id, email, role: dto.role });
     return toPublic(user);
   }
 
-  async update(id: string, dto: UpdateUserDto, actorId: string) {
-    const user = await this.prisma.user.findUnique({ where: { id } });
+  async update(id: string, dto: UpdateUserDto, actor: { id: string; organizationId: string }) {
+    const user = await this.prisma.user.findFirst({ where: { id, organizationId: actor.organizationId } });
     if (!user) throw new NotFoundException("User not found");
-    if (id === actorId && dto.active === false)
+    if (id === actor.id && dto.active === false)
       throw new BadRequestException("You cannot deactivate your own account");
 
     const data: any = {};
@@ -86,6 +97,9 @@ export class UsersService {
     if (dto.password !== undefined) {
       data.passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
       data.mustChangePassword = true;
+    }
+    if (dto.password !== undefined || dto.active === false || dto.role !== undefined) {
+      data.authVersion = { increment: 1 };
     }
 
     const ops: any[] = [
@@ -107,7 +121,7 @@ export class UsersService {
     }
     await this.prisma.$transaction(ops);
 
-    this.audit.log(actorId, "update", "user", {
+    this.audit.log(actor.id, "update", "user", {
       targetId: id,
       fields: Object.keys(dto).filter((k) => (dto as any)[k] !== undefined),
     });
@@ -115,25 +129,50 @@ export class UsersService {
     return toPublic(fresh);
   }
 
-  async remove(id: string, actorId: string) {
-    if (id === actorId) throw new BadRequestException("You cannot delete your own account");
-    const user = await this.prisma.user.findUnique({ where: { id } });
+  async remove(id: string, actor: { id: string; organizationId: string }) {
+    if (id === actor.id) throw new BadRequestException("You cannot delete your own account");
+    const user = await this.prisma.user.findFirst({ where: { id, organizationId: actor.organizationId } });
     if (!user) throw new NotFoundException("User not found");
 
     // Medical reports are a retention obligation — a user with reports (or
     // patients) can only be deactivated, never hard-deleted. The DB FK is
     // RESTRICT as a backstop; this check gives a human-readable error first.
-    const [reportCount, patientCount] = await Promise.all([
+    const [reportCount, patientCount, templateCount, integrationCount, usageEventCount, adjustmentCount] = await Promise.all([
       this.prisma.report.count({ where: { ownerId: id } }),
       this.prisma.patient.count({ where: { ownerId: id } }),
+      this.prisma.template.count({ where: { ownerId: id } }),
+      this.prisma.integration.count({ where: { ownerId: id } }),
+      this.prisma.reportUsageEvent.count({
+        where: { OR: [{ userId: id }, { subscription: { ownerUserId: id } }] },
+      }),
+      this.prisma.usageAdjustment.count({
+        where: {
+          OR: [{ actorUserId: id }, { usagePeriod: { subscription: { ownerUserId: id } } }],
+        },
+      }),
     ]);
-    if (reportCount > 0 || patientCount > 0)
+    if (
+      reportCount > 0 ||
+      patientCount > 0 ||
+      templateCount > 0 ||
+      integrationCount > 0 ||
+      usageEventCount > 0 ||
+      adjustmentCount > 0
+    )
       throw new ConflictException(
-        "This user has reports or patients on record and cannot be deleted — deactivate the account instead"
+        "This user owns clinical or billing records and cannot be deleted — deactivate the account instead"
       );
 
-    await this.prisma.user.delete({ where: { id } });
-    this.audit.log(actorId, "delete", "user", { targetId: id, email: user.email });
+    await this.prisma.$transaction(async (tx) => {
+      const owned = await tx.subscription.findUnique({ where: { ownerUserId: id } });
+      if (owned) {
+        await tx.user.update({ where: { id }, data: { usageSubscriptionId: null } });
+        await tx.usagePeriod.deleteMany({ where: { subscriptionId: owned.id } });
+        await tx.subscription.delete({ where: { id: owned.id } });
+      }
+      await tx.user.delete({ where: { id } });
+    });
+    this.audit.log(actor.id, "delete", "user", { targetId: id, email: user.email });
     return { ok: true };
   }
 

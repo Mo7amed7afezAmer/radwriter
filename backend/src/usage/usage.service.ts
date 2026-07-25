@@ -1,42 +1,60 @@
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
+import { JwtUser } from "../common/decorators";
+import { SubscriptionsService } from "../billing/subscriptions.service";
 
 const RECENT_LIMIT = 50;
 
 @Injectable()
 export class UsageService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private subscriptions: SubscriptionsService) {}
 
-  record(userId: string, action: string, title: string) {
-    return this.prisma.reportEvent.create({
-      data: { userId, action, title },
-      select: { id: true, action: true, title: true, createdAt: true },
+  async me(user: JwtUser) {
+    return (await this.subscriptions.me(user.id)).usage;
+  }
+
+  async history(user: JwtUser) {
+    const subscription = await this.subscriptions.resolveForUser(user.id);
+    return this.prisma.usagePeriod.findMany({
+      where: { subscriptionId: subscription.id },
+      orderBy: { periodStart: "desc" },
+      take: 24,
+      select: {
+        id: true,
+        periodStart: true,
+        periodEnd: true,
+        baseReportLimit: true,
+        reportsUsed: true,
+        bonusReports: true,
+        adjustments: {
+          orderBy: { createdAt: "desc" },
+          select: {
+            id: true,
+            reportsUsedDelta: true,
+            bonusReportsDelta: true,
+            reason: true,
+            createdAt: true,
+          },
+        },
+      },
     });
   }
 
-  async summary(userId: string) {
+  async summary(user: JwtUser) {
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
 
-    const [total, today, byActionRaw, recent] = await Promise.all([
-      this.prisma.reportEvent.count({ where: { userId } }),
-      this.prisma.reportEvent.count({ where: { userId, createdAt: { gte: startOfDay } } }),
-      this.prisma.reportEvent.groupBy({
-        by: ["action"],
-        where: { userId },
-        _count: { action: true },
-      }),
-      this.prisma.reportEvent.findMany({
-        where: { userId },
+    const where = { ownerId: user.id, organizationId: user.organizationId, status: "FINAL" as const };
+    const [total, today, recent] = await Promise.all([
+      this.prisma.report.count({ where }),
+      this.prisma.report.count({ where: { ...where, updatedAt: { gte: startOfDay } } }),
+      this.prisma.report.findMany({
+        where,
         orderBy: { createdAt: "desc" },
         take: RECENT_LIMIT,
-        select: { id: true, action: true, title: true, createdAt: true },
+        select: { id: true, studyDescription: true, updatedAt: true },
       }),
     ]);
-
-    const byAction: Record<string, number> = {};
-    for (const row of byActionRaw) byAction[row.action] = row._count.action;
-
-    return { total, today, byAction, recent };
+    return { total, today, recent };
   }
 }

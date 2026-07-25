@@ -30,6 +30,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message: string | string[] = "Internal server error";
+    let details: Record<string, unknown> = {};
 
     const prismaMapped = PRISMA_ERROR_MAP[(exception as any)?.code as string];
 
@@ -40,6 +41,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
         typeof body === "string"
           ? body
           : ((body as any)?.message ?? exception.message);
+      if (body && typeof body === "object" && !Array.isArray(body)) {
+        const { message: _message, statusCode: _statusCode, error: _error, ...safe } = body as any;
+        details = safe;
+      }
     } else if (prismaMapped) {
       status = prismaMapped.status;
       message = prismaMapped.message;
@@ -50,6 +55,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
       );
     }
 
-    res.status(status).json({ statusCode: status, message, requestId });
+    res.status(status).json({ statusCode: status, message, ...details, requestId });
   }
 }

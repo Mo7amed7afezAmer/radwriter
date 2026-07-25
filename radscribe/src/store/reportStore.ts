@@ -12,11 +12,14 @@ import type {
 } from "@/types";
 import { SEED_TEMPLATES } from "@/data/templates";
 import { uid, slug, escapeHtml, htmlToText } from "@/lib/utils";
-import { bulletGlyph, INSERT_BULLET_GLYPHS } from "@/lib/bullets";
 import { aiApi } from "@/services/ai.api";
 import { templatesApi } from "@/services/templates.api";
 import { usersApi } from "@/services/users.api";
 import { useAuthStore } from "@/store/authStore";
+// imports nothing itself — no cycle back into the component layer
+import { flushProjection } from "@/components/report-editor/projection-bridge";
+import { templateToReportSections } from "@/lib/template-document";
+import { ApiError } from "@/lib/api/client";
 
 // localStorage keys are per-user so an account switch on a shared workstation
 // never leaks one radiologist's data into another's session.
@@ -27,6 +30,7 @@ function userKey(base: string): string {
 
 const SETTINGS_KEY = "radscribe-settings";
 const TEMPLATE_CACHE_KEY = "radscribe-templates-cache";
+const STRUCTURING_INSTRUCTIONS_MAX = 2_000;
 
 // Ids of templates that exist on the backend (from the last successful
 // hydrate/save) — decides between POST (new) and PUT (update) when persisting.
@@ -61,6 +65,7 @@ const DEFAULT_SETTINGS: ReportSettings = {
   lineSpacing: 1.6,
   showSeparators: true,
   defaultMode: "concise",
+  structuringInstructions: "",
   defaultItalic: false,
   organBullet: "disc",
   findingBullet: "dash",
@@ -78,7 +83,7 @@ function loadSettings(): ReportSettings {
       window.localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const merged = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-    normalizeMode(merged);
+    normalizeSettings(merged);
     return merged;
   } catch {
     return DEFAULT_SETTINGS;
@@ -87,8 +92,12 @@ function loadSettings(): ReportSettings {
 
 // Guard against unknown persisted structuring modes (the removed "academic"
 // and "personal" presets fold into "concise").
-function normalizeMode(s: ReportSettings) {
+function normalizeSettings(s: ReportSettings) {
   if (!["verbatim", "concise"].includes(s.defaultMode)) s.defaultMode = "concise";
+  s.structuringInstructions =
+    typeof s.structuringInstructions === "string"
+      ? s.structuringInstructions.slice(0, STRUCTURING_INSTRUCTIONS_MAX)
+      : "";
 }
 
 function saveSettings(s: ReportSettings) {
@@ -137,41 +146,16 @@ function buildFinding(seed: TemplateFindingSeed): Finding {
 }
 
 function buildSections(template: Template): ReportSection[] {
-  return template.sections.map((s: TemplateSection): ReportSection => {
-    if (s.kind === "findings") {
-      return {
-        id: s.id,
-        name: s.name,
-        kind: "findings",
-        grouped: s.grouped,
-        bulletStyle: s.bulletStyle,
-        findings: (s.findings || []).map(buildFinding),
-      };
-    }
-    return {
-      id: s.id,
-      name: s.name,
-      kind: "prose",
-      isConclusion: s.isConclusion,
-      normalImpression: s.normalImpression,
-      html: s.defaultProse || "<p></p>",
-    };
-  });
+  return templateToReportSections(template);
 }
 
 // ---- Impression derivation (§9, §11) ----------------------------------------
 
-// The literal glyph impression lines are bulleted with: the user's finding
-// bullet when it is one of the insertable glyphs (so the prose editor's
-// BulletText behavior applies — Enter continues the bullet, Tab indents —
-// exactly like bullets in the findings section), else "•".
-function impressionGlyph(): string {
-  try {
-    const g = bulletGlyph(useReportStore.getState().settings.findingBullet);
-    return (INSERT_BULLET_GLYPHS as readonly string[]).includes(g) ? g : "•";
-  } catch {
-    return "•"; // store not initialized yet
-  }
+// Impression lines become a real bullet list (<ul>), so in the editor they get
+// TipTap's list behavior — Enter continues the list, Tab indents — exactly
+// like any list made from the toolbar.
+function impressionList(lines: string[]): string {
+  return `<ul>${lines.map((l) => `<li><p>${escapeHtml(l)}</p></li>`).join("")}</ul>`;
 }
 
 function deriveImpression(sections: ReportSection[], normalImpression?: string): string {
@@ -189,9 +173,8 @@ function deriveImpression(sections: ReportSection[], normalImpression?: string):
   if (lines.length === 0) {
     return `<p>${escapeHtml(normalImpression || "No acute abnormality.")}</p>`;
   }
-  // Bulleted lines (not numbered) — literal glyphs, same as findings bullets.
-  const glyph = impressionGlyph();
-  return lines.map((l) => `<p>${glyph} ${escapeHtml(l)}</p>`).join("");
+  // Bulleted lines (not numbered), same as a toolbar-made bullet list.
+  return impressionList(lines);
 }
 
 // Local, offline fallback used only when the AI impression call fails — the
@@ -273,19 +256,24 @@ function matchFindingByRegion(findings: Finding[], region: string): Finding | un
   const r = region.toLowerCase().trim();
   if (!r) return undefined;
   // 1) exact
-  let m = findings.find((f) => f.region.toLowerCase().trim() === r);
-  if (m) return m;
-  // 2) containment either direction (only against findings that have a region)
-  m = findings.find((f) => {
+  const exact = findings.find((f) => f.region.toLowerCase().trim() === r);
+  if (exact) return exact;
+  // 2) containment either direction (only against findings that have a region).
+  // Apply a fuzzy match only when it is unique: "Kidney" must not silently
+  // choose Left Kidney over Right Kidney merely because it appears first.
+  const contained = findings.filter((f) => {
     const fr = f.region.toLowerCase().trim();
     return !!fr && (fr.includes(r) || r.includes(fr));
   });
-  if (m) return m;
+  if (contained.length === 1) return contained[0];
+  if (contained.length > 1) return undefined;
   // 3) shared significant first word
   const first = r.split(/\s+/)[0];
   if (first.length > 3) {
-    m = findings.find((f) => f.region.toLowerCase().includes(first));
-    if (m) return m;
+    const sameFirstWord = findings.filter((f) =>
+      f.region.toLowerCase().split(/\s+/).includes(first)
+    );
+    if (sameFirstWord.length === 1) return sameFirstWord[0];
   }
   return undefined;
 }
@@ -306,13 +294,11 @@ interface ReportState {
   settings: ReportSettings;
   structured: boolean;
   reportNonce: number;
-
-  // report-level undo/redo — snapshots of `sections` taken before each finding /
-  // section mutation (prose typing is handled by TipTap's own history)
-  past: ReportSection[][];
-  future: ReportSection[][];
-  undoReport: () => void;
-  redoReport: () => void;
+  // Exact document used for the first render of a newly loaded template.
+  // Cleared after the editor projects its independent working copy.
+  documentSeed?: Template["document"];
+  activeReportId: string | null;
+  revision: number;
 
   // selectors
   getTemplate: (id?: string) => Template | undefined;
@@ -320,12 +306,26 @@ interface ReportState {
   // template -> report
   loadTemplate: (id: string) => void;
   newReport: () => void;
+  setPersistence: (id: string | null, revision: number) => void;
+  restoreReport: (input: {
+    id: string;
+    revision: number;
+    clinicalInfo: string;
+    sections: ReportSection[];
+    templateId?: string | null;
+  }) => void;
+  resetSession: () => void;
 
   // sections
   setSectionName: (sectionId: string, name: string) => void;
-
+  // append a section the template didn't provide (the editor's "Add section")
   // prose
   setSectionHtml: (sectionId: string, html: string) => void;
+
+  // single-document editor (report-doc): the editor's projection of the live
+  // ProseMirror doc. The doc is canonical while editing; this is how its
+  // content reaches persistence and export.
+  applyDocProjection: (sections: ReportSection[]) => void;
 
   // findings
   setFindingHeading: (sectionId: string, findingId: string, value: string) => void;
@@ -340,7 +340,6 @@ interface ReportState {
   deleteFinding: (sectionId: string, findingId: string) => void;
   deleteFindingItem: (sectionId: string, findingId: string, itemId: string) => void;
   revertFinding: (sectionId: string, findingId: string) => void;
-  reorderFindings: (sectionId: string, oldIndex: number, newIndex: number) => void;
 
   // subpoints (parameters rendered as sub-bullets)
   setSubpointText: (sectionId: string, findingId: string, subId: string, html: string) => void;
@@ -406,35 +405,26 @@ function updateFinding(
   );
 }
 
-// ---- Undo history ------------------------------------------------------------
-// Mutating actions spread `...snap(s, key)` into their update to record the
-// pre-change sections. Bursts with the same key (per-keystroke text commits)
-// within the window coalesce into ONE snapshot so undo steps feel like Word's.
-const HISTORY_LIMIT = 100;
-const COALESCE_MS = 800;
-let lastSnapKey = "";
-let lastSnapAt = 0;
+// ---- Undo -------------------------------------------------------------------
+// There is no store-level history. The report body is ONE TipTap document, so
+// its ProseMirror history covers every edit — typing, formatting, add/delete
+// finding, dictation inserts (rebuilds are recorded on purpose, see
+// ReportDocEditor). A second snapshot stack here could only diverge from it.
 
-function resetSnapCoalescing() {
-  lastSnapKey = "";
-  lastSnapAt = 0;
-}
+export const useReportStore = create<ReportState>((rawSet, get) => {
+  // Every mutation reads `sections`, and the editor's projection of the live
+  // doc runs on a debounce — so without this the last few hundred ms of typing
+  // would be missing from what a mutation reads, and the rebuild it triggers
+  // would overwrite that text with the stale copy. Flushing first makes
+  // `sections` current at the moment any updater runs.
+  //
+  // Re-entrant by design: the flush calls applyDocProjection, which lands here
+  // again with nothing pending (see projection-bridge) and falls straight through.
+  const set: typeof rawSet = (partial, replace) => {
+    flushProjection();
+    return rawSet(partial as never, replace as never);
+  };
 
-function snap(
-  s: { past: ReportSection[][]; sections: ReportSection[] },
-  key: string
-): { past?: ReportSection[][]; future?: ReportSection[][] } {
-  const now = Date.now();
-  if (key === lastSnapKey && now - lastSnapAt < COALESCE_MS) {
-    lastSnapAt = now;
-    return {};
-  }
-  lastSnapKey = key;
-  lastSnapAt = now;
-  return { past: [...s.past.slice(-(HISTORY_LIMIT - 1)), s.sections], future: [] };
-}
-
-export const useReportStore = create<ReportState>((set, get) => {
   const initialTemplate = SEED_TEMPLATES[0];
   return {
     templates: SEED_TEMPLATES,
@@ -445,43 +435,11 @@ export const useReportStore = create<ReportState>((set, get) => {
     settings: DEFAULT_SETTINGS,
     structured: false,
     reportNonce: 0,
-    past: [],
-    future: [],
-
-    undoReport: () =>
-      set((s) => {
-        const prev = s.past[s.past.length - 1];
-        if (!prev) return {};
-        resetSnapCoalescing();
-        // Prose html is owned by TipTap's own history — keep the CURRENT prose
-        // text and only restore findings/structure, then re-derive conclusions
-        // against the restored findings.
-        const curHtml = new Map(
-          s.sections.filter((x) => x.kind === "prose").map((x) => [x.id, x.html])
-        );
-        const restored = prev.map((sec) =>
-          sec.kind === "prose" && !sec.isConclusion && curHtml.has(sec.id)
-            ? { ...sec, html: curHtml.get(sec.id) }
-            : sec
-        );
-        return {
-          sections: restored,
-          past: s.past.slice(0, -1),
-          future: [...s.future, s.sections],
-        };
-      }),
-
-    redoReport: () =>
-      set((s) => {
-        const next = s.future[s.future.length - 1];
-        if (!next) return {};
-        resetSnapCoalescing();
-        return {
-          sections: next,
-          future: s.future.slice(0, -1),
-          past: [...s.past, s.sections],
-        };
-      }),
+    documentSeed: initialTemplate.document
+      ? JSON.parse(JSON.stringify(initialTemplate.document))
+      : undefined,
+    activeReportId: null,
+    revision: 0,
 
     getTemplate: (id) => {
       const tid = id || get().selectedTemplateId;
@@ -497,7 +455,7 @@ export const useReportStore = create<ReportState>((set, get) => {
         .then(({ settings }) => {
           if (!settings) return;
           const merged = { ...get().settings, ...(settings as Partial<ReportSettings>) };
-          normalizeMode(merged);
+          normalizeSettings(merged);
           saveSettings(merged);
           set({ settings: merged, mode: merged.defaultMode });
         })
@@ -542,13 +500,20 @@ export const useReportStore = create<ReportState>((set, get) => {
     loadTemplate: (id) => {
       const tpl = get().templates.find((t) => t.id === id);
       if (!tpl) return;
-      set({
+      set((s) => ({
         selectedTemplateId: id,
         sections: buildSections(tpl),
+        documentSeed: tpl.document ? JSON.parse(JSON.stringify(tpl.document)) : undefined,
+        ...(tpl.editorSettings ? { settings: { ...s.settings, ...tpl.editorSettings } } : {}),
+        clinicalInfo: "",
         structured: false,
-        past: [],
-        future: [],
-      });
+        // Choosing a template always starts an independent report. This also
+        // tells useReportSync not to restore the previous draft when the
+        // workspace route mounts after opening a template from the library.
+        reportNonce: s.reportNonce + 1,
+        activeReportId: null,
+        revision: 0,
+      }));
     },
 
     newReport: () => {
@@ -556,20 +521,56 @@ export const useReportStore = create<ReportState>((set, get) => {
       if (!tpl) return;
       set((s) => ({
         sections: buildSections(tpl),
+        documentSeed: tpl.document ? JSON.parse(JSON.stringify(tpl.document)) : undefined,
+        ...(tpl.editorSettings ? { settings: { ...s.settings, ...tpl.editorSettings } } : {}),
         clinicalInfo: "",
         structured: false,
-        past: [],
-        future: [],
         reportNonce: s.reportNonce + 1,
+        activeReportId: null,
+        revision: 0,
       }));
+    },
+
+    setPersistence: (id, revision) => set({ activeReportId: id, revision }),
+
+    restoreReport: (input) =>
+      set({
+        activeReportId: input.id,
+        revision: input.revision,
+        clinicalInfo: input.clinicalInfo,
+        sections: input.sections,
+        documentSeed: undefined,
+        ...(input.templateId ? { selectedTemplateId: input.templateId } : {}),
+      }),
+
+    resetSession: () => {
+      serverIds.clear();
+      const template = SEED_TEMPLATES[0];
+      set({
+        templates: SEED_TEMPLATES,
+        selectedTemplateId: template.id,
+        clinicalInfo: "",
+        sections: buildSections(template),
+        documentSeed: template.document
+          ? JSON.parse(JSON.stringify(template.document))
+          : undefined,
+        mode: DEFAULT_SETTINGS.defaultMode,
+        settings: DEFAULT_SETTINGS,
+        structured: false,
+        reportNonce: 0,
+        activeReportId: null,
+        revision: 0,
+      });
     },
 
     setSectionName: (sectionId, name) =>
       set((s) => ({
-        ...snap(s, `secname:${sectionId}`),
         sections: updateSection(s.sections, sectionId, (sec) => ({ ...sec, name })),
       })),
 
+    // Appended at the end of the report. A findings section is seeded with one
+    // blank finding so there is a line to dictate or type into straight away —
+    // an empty section would render as a heading with nothing under it.
     setSectionHtml: (sectionId, html) =>
       set((s) => ({
         sections: updateSection(s.sections, sectionId, (sec) =>
@@ -577,9 +578,10 @@ export const useReportStore = create<ReportState>((set, get) => {
         ),
       })),
 
+    applyDocProjection: (sections) => set({ sections, documentSeed: undefined }),
+
     setFindingHeading: (sectionId, findingId, value) =>
       set((s) => ({
-        ...snap(s, `fhead:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           region: value,
@@ -588,7 +590,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     setFindingItemText: (sectionId, findingId, itemId, html) =>
       set((s) => ({
-        ...snap(s, `itext:${itemId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           items: f.items.map((it) => (it.id === itemId ? { ...it, text: html } : it)),
@@ -597,7 +598,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     addFindingItem: (sectionId, findingId) =>
       set((s) => ({
-        ...snap(s, `additem:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           items: [...f.items, { id: uid("itm"), text: "" }],
@@ -606,7 +606,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     setSubpointText: (sectionId, findingId, subId, html) =>
       set((s) => ({
-        ...snap(s, `sptext:${subId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           subpoints: (f.subpoints || []).map((sp) =>
@@ -617,7 +616,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     addSubpoint: (sectionId, findingId) =>
       set((s) => ({
-        ...snap(s, `addsp:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           subpoints: [...(f.subpoints || []), { id: uid("sp"), text: "" }],
@@ -626,7 +624,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     deleteSubpoint: (sectionId, findingId, subId) =>
       set((s) => ({
-        ...snap(s, `delsp:${subId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           subpoints: (f.subpoints || []).filter((sp) => sp.id !== subId),
@@ -637,7 +634,6 @@ export const useReportStore = create<ReportState>((set, get) => {
     // the section's end). Starts empty — the radiologist types the organ/text.
     addFinding: (sectionId) =>
       set((s) => ({
-        ...snap(s, `addfnd:${sectionId}`),
         sections: updateSection(s.sections, sectionId, (sec) =>
           sec.kind === "findings"
             ? {
@@ -659,7 +655,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     deleteFinding: (sectionId, findingId) =>
       set((s) => ({
-        ...snap(s, `delfnd:${findingId}`),
         sections: updateSection(s.sections, sectionId, (sec) =>
           sec.findings
             ? { ...sec, findings: sec.findings.filter((f) => f.id !== findingId) }
@@ -669,7 +664,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     deleteFindingItem: (sectionId, findingId, itemId) =>
       set((s) => ({
-        ...snap(s, `delitem:${itemId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) =>
           f.items.length <= 1
             ? f
@@ -679,7 +673,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     revertFinding: (sectionId, findingId) =>
       set((s) => ({
-        ...snap(s, `revert:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           abnormal: false,
@@ -688,21 +681,8 @@ export const useReportStore = create<ReportState>((set, get) => {
         })),
       })),
 
-    reorderFindings: (sectionId, oldIndex, newIndex) =>
-      set((s) => ({
-        ...snap(s, `reorder:${sectionId}`),
-        sections: updateSection(s.sections, sectionId, (sec) => {
-          if (!sec.findings) return sec;
-          const arr = [...sec.findings];
-          const [moved] = arr.splice(oldIndex, 1);
-          arr.splice(newIndex, 0, moved);
-          return { ...sec, findings: arr };
-        }),
-      })),
-
     setFindingScore: (sectionId, findingId, value, itemId) =>
       set((s) => ({
-        ...snap(s, `score:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) =>
           itemId
             ? {
@@ -717,7 +697,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     attachFindingImage: (sectionId, findingId, dataUrl) =>
       set((s) => ({
-        ...snap(s, `img:${findingId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           images: [...(f.images || []), { id: uid("img"), src: dataUrl }],
@@ -726,7 +705,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     removeFindingImage: (sectionId, findingId, imageId) =>
       set((s) => ({
-        ...snap(s, `delimg:${imageId}`),
         sections: updateFinding(s.sections, sectionId, findingId, (f) => ({
           ...f,
           images: (f.images || []).filter((im) => im.id !== imageId),
@@ -735,7 +713,6 @@ export const useReportStore = create<ReportState>((set, get) => {
 
     insertStructured: (results, opts = {}) =>
       set((s) => {
-        const history = snap(s, `dictation`);
         const replace = !!opts.replace;
         const tpl = get().getTemplate();
         let sections: ReportSection[] = s.sections.map((sec) => ({
@@ -797,8 +774,7 @@ export const useReportStore = create<ReportState>((set, get) => {
           findingsSections.find((x) => x.id === r.sectionId) ||
           findingsSections.find(
             (x) => x.name.toLowerCase() === (r.sectionName || "").toLowerCase()
-          ) ||
-          findingsSections[0];
+          );
 
         // ---- prose: consolidate per target section into one paragraph ----
         const proseGroups = new Map<string, { target: ReportSection; texts: string[] }>();
@@ -808,15 +784,14 @@ export const useReportStore = create<ReportState>((set, get) => {
             proseSections.find((x) => x.id === r.sectionId) ||
             proseSections.find(
               (x) => x.name.toLowerCase() === (r.sectionName || "").toLowerCase()
-            ) ||
-            proseSections.find((x) => !x.isConclusion);
+            );
           if (!target) continue;
           const g = proseGroups.get(target.id) || { target, texts: [] };
           g.texts.push(r.text.trim());
           proseGroups.set(target.id, g);
         }
         for (const { target, texts } of proseGroups.values()) {
-          const para = `<p>${escapeHtml(texts.join(" "))}</p>`;
+          const para = `<p data-inserted="true">${escapeHtml(texts.join(" "))}</p>`;
           const tplDefault =
             tpl?.sections.find((ts) => ts.id === target.id)?.defaultProse || "";
           const isPristine =
@@ -835,6 +810,7 @@ export const useReportStore = create<ReportState>((set, get) => {
           id: uid("itm"),
           text: escapeHtml(combined ? withConclusion(r.text, r.impression) : r.text.trim()),
           impression: combined ? undefined : r.impression || undefined,
+          inserted: true,
         });
 
         for (const r of results) {
@@ -856,34 +832,36 @@ export const useReportStore = create<ReportState>((set, get) => {
               }
               if (done) break;
             }
-            if (done) continue;
+            // An unknown/stale ID must never fall through and become a new
+            // finding. The backend validates this too; this is the final guard
+            // at the mutation boundary.
+            continue;
           }
-
-          const target = resolveFindings(r);
-          if (!target || !target.findings) continue;
 
           // 1) UPDATE an existing finding by id (search every findings section —
           //    the id is unique). The model returns the COMPLETE updated text.
           if (r.findingId) {
-            let updated = false;
             for (const sec of findingsSections) {
               const f = sec.findings!.find((ff) => ff.items.some((i) => i.id === r.findingId));
               if (!f) continue;
               const it = f.items.find((i) => i.id === r.findingId)!;
               it.text = escapeHtml(combined ? withConclusion(r.text, r.impression) : r.text.trim());
               it.impression = combined ? undefined : r.impression || undefined;
+              it.inserted = true;
               if (r.abnormal) f.abnormal = true;
               else if (f.items.length === 1) {
                 f.abnormal = false;
                 f.normalText = r.text.trim();
               }
-              updated = true;
               break;
             }
-            if (updated) continue;
+            // As above, never reinterpret an unresolved update as an insert.
+            continue;
           }
 
           // 2) NEW finding → place it in the matching region, else create one.
+          const target = resolveFindings(r);
+          if (!target || !target.findings) continue;
           const region = r.region ? matchFindingByRegion(target.findings, r.region) : undefined;
           if (region) {
             const onlyNormal = region.items.length === 1 && !region.abnormal;
@@ -913,7 +891,7 @@ export const useReportStore = create<ReportState>((set, get) => {
         // here — it is generated once from the whole report when the
         // radiologist finishes dictating (regenerateImpression), and a
         // dictated "Impression: …" routed above must not be overwritten.
-        return { ...history, sections, structured: true };
+        return { sections, structured: true };
       }),
 
     // Generate the impression ONCE from the WHOLE report — standards-based and
@@ -925,20 +903,24 @@ export const useReportStore = create<ReportState>((set, get) => {
       if (!st.sections.some((x) => x.kind === "prose" && x.isConclusion)) return false;
       let html: string | null = null;
       try {
-        const lines = await aiApi.impression(reportPlainText(st.sections, st.clinicalInfo));
+        if (!st.activeReportId) return false;
+        const lines = await aiApi.impression(
+          reportPlainText(st.sections, st.clinicalInfo),
+          st.activeReportId
+        );
         if (lines.length) {
           const hasAbnormal = st.sections.some(
             (x) => x.kind === "findings" && (x.findings || []).some((f) => f.abnormal)
           );
           // a lone normal statement stays a plain paragraph; conclusions are
-          // bulleted with the same literal glyph as the findings section
-          const glyph = impressionGlyph();
+          // bulleted as a real list, same as the local derivation
           html =
             lines.length === 1 && !hasAbnormal
               ? `<p>${escapeHtml(lines[0])}</p>`
-              : lines.map((l) => `<p>${glyph} ${escapeHtml(l)}</p>`).join("");
+              : impressionList(lines);
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "REPORT_LIMIT_REACHED") throw error;
         /* offline / AI down → local fallback below */
       }
       set((s) => ({
@@ -990,7 +972,9 @@ export const useReportStore = create<ReportState>((set, get) => {
         updatedAt: new Date().toISOString(),
         global: false,
         slug: undefined,
-        sections: src.sections.map((sec) => ({ ...sec })),
+        sections: JSON.parse(JSON.stringify(src.sections)) as TemplateSection[],
+        document: src.document ? JSON.parse(JSON.stringify(src.document)) : undefined,
+        editorSettings: src.editorSettings ? { ...src.editorSettings } : undefined,
       };
       set((s) => ({ templates: [...s.templates, copy] }));
       await persistTemplate(copy, set, get);
@@ -1015,13 +999,9 @@ export const useReportStore = create<ReportState>((set, get) => {
         const templates = exists
           ? s.templates.map((x) => (x.id === t.id ? t : x))
           : [...s.templates, t];
-        const isCurrent = s.selectedTemplateId === t.id;
-        return {
-          templates,
-          ...(isCurrent
-            ? { sections: buildSections(t), selectedTemplateId: t.id }
-            : {}),
-        };
+        // A template is only a source for NEW reports. Updating it must never
+        // rewrite the independent document already open for a patient.
+        return { templates };
       });
       await persistTemplate(t, set, get);
     },
@@ -1057,7 +1037,7 @@ async function persistTemplate(
   saveTemplateCache(get().templates);
 }
 
-// Helper used by TemplateUpload to turn parsed sections into a Template
+// Helper used by imports to turn parsed sections into a Template
 export function makeTemplate(
   name: string,
   modality: string,

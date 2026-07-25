@@ -1,11 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useReportStore } from "@/store/reportStore";
+import { setPendingProjection } from "@/components/report-editor/projection-bridge";
 import { aiApi } from "@/services/ai.api";
+import { templatesApi } from "@/services/templates.api";
+import { documentToTemplateSections } from "@/lib/template-document";
+import type { JSONContent } from "@tiptap/core";
 import type { StructureResult, Template } from "@/types";
 
 // The whole-report impression call is mocked: tests prime it per case (AI
 // success vs offline fallback) — no network in unit tests.
 vi.mock("@/services/ai.api", () => ({ aiApi: { impression: vi.fn() } }));
+vi.mock("@/services/templates.api", () => ({
+  templatesApi: {
+    create: vi.fn(async (template: Template) => template),
+    update: vi.fn(async (_id: string, template: Template) => template),
+    remove: vi.fn(async () => ({ ok: true })),
+    list: vi.fn(async () => []),
+  },
+}));
 
 // Behavior locked in across builds (see RADSCRIBE-REBUILD-PROMPT-v2 §11/§12):
 // region routing, abnormal-replaces-normal, one consolidated paragraph per
@@ -119,6 +131,33 @@ describe("insertStructured", () => {
     expect(findings()).toHaveLength(3); // no duplicate region created
   });
 
+  it("never chooses between ambiguous fuzzy regions", () => {
+    const section = useReportStore.getState().sections.find((s) => s.id === "sec-findings")!;
+    const seed = byRegion("Liver");
+    useReportStore.setState({
+      sections: useReportStore.getState().sections.map((s) =>
+        s.id === section.id
+          ? {
+              ...s,
+              findings: [
+                ...s.findings!,
+                { ...seed, id: "left-kidney", region: "Left Kidney", items: [{ id: "left-item", text: "Normal left kidney." }] },
+                { ...seed, id: "right-kidney", region: "Right Kidney", items: [{ id: "right-item", text: "Normal right kidney." }] },
+              ],
+            }
+          : s
+      ),
+    });
+
+    useReportStore.getState().insertStructured([
+      R({ region: "Kidney", text: "A renal lesion is noted.", abnormal: true }),
+    ]);
+
+    expect(byRegion("Left Kidney").items[0].text).toBe("Normal left kidney.");
+    expect(byRegion("Right Kidney").items[0].text).toBe("Normal right kidney.");
+    expect(byRegion("Kidney").items[0].text).toContain("renal lesion");
+  });
+
   it("re-dictation with findingId updates the finding in place (one consolidated paragraph)", () => {
     const store = useReportStore.getState();
     store.insertStructured([R({ region: "Liver", text: "A lesion in the liver.", abnormal: true })]);
@@ -151,6 +190,52 @@ describe("insertStructured", () => {
     const created = findings()[3];
     expect(created.region).toBe("Adrenals");
     expect(created.abnormal).toBe(true);
+  });
+
+  it("drops a stale findingId instead of inserting it elsewhere", () => {
+    const before = JSON.parse(JSON.stringify(findings()));
+    useReportStore.getState().insertStructured([
+      R({
+        findingId: "stale-item-id",
+        region: "Liver",
+        text: "This must not be inserted.",
+        abnormal: true,
+      }),
+    ]);
+    expect(findings()).toEqual(before);
+  });
+
+  it("drops a stale subpointId without changing any finding", () => {
+    const before = JSON.parse(JSON.stringify(findings()));
+    useReportStore.getState().insertStructured([
+      R({
+        subpointId: "stale-parameter-id",
+        region: "Cardiac Function",
+        text: "EF: 10%",
+        abnormal: true,
+      }),
+    ]);
+    expect(findings()).toEqual(before);
+  });
+
+  it("does not fall back to the first section when routing is unresolved", () => {
+    const before = JSON.parse(JSON.stringify(useReportStore.getState().sections));
+    useReportStore.getState().insertStructured([
+      R({
+        sectionId: "missing-section",
+        sectionName: "Missing Section",
+        region: "Liver",
+        text: "This must not be routed heuristically.",
+        abnormal: true,
+      }),
+      R({
+        kind: "prose",
+        sectionId: "missing-prose",
+        sectionName: "Missing Prose",
+        text: "This must not enter Technique.",
+      }),
+    ]);
+    expect(useReportStore.getState().sections).toEqual(before);
   });
 
   it("keeps a separate impression line when a conclusion section exists", () => {
@@ -209,6 +294,7 @@ describe("insertStructured", () => {
   });
 
   it("dictation does NOT rebuild the conclusion; Generate sends the whole report to the AI", async () => {
+    useReportStore.getState().setPersistence("report-123", 0);
     useReportStore.getState().insertStructured([
       R({ region: "Liver", text: "Liver lesion.", impression: "Suspicious lesion.", abnormal: true }),
     ]);
@@ -220,12 +306,16 @@ describe("insertStructured", () => {
       "Suspicious hepatic lesion — further work-up recommended.",
     ]);
     await useReportStore.getState().regenerateImpression();
-    expect(aiApi.impression).toHaveBeenCalledWith(expect.stringContaining("Liver lesion."));
+    expect(aiApi.impression).toHaveBeenCalledWith(
+      expect.stringContaining("Liver lesion."),
+      "report-123"
+    );
     impression = useReportStore.getState().sections.find((s) => s.id === "sec-impression")!;
     expect(impression.html).toContain("Suspicious hepatic lesion");
   });
 
-  it("falls back to local literal-glyph bullet derivation when the AI is unreachable — never a numbered list", async () => {
+  it("falls back to local bullet-list derivation when the AI is unreachable — never a numbered list", async () => {
+    useReportStore.getState().setPersistence("report-456", 0);
     useReportStore.getState().insertStructured([
       R({ region: "Liver", text: "Liver lesion.", impression: "Suspicious lesion.", abnormal: true }),
       R({ region: "Heart", text: "Cardiomegaly.", impression: "Cardiomegaly.", abnormal: true }),
@@ -234,8 +324,186 @@ describe("insertStructured", () => {
     await useReportStore.getState().regenerateImpression();
     const impression = useReportStore.getState().sections.find((s) => s.id === "sec-impression")!;
     expect(impression.html).not.toContain("<ol>");
-    // one bullet paragraph per impression line, using an insertable glyph the
-    // prose editor continues on Enter (same behavior as findings bullets)
-    expect(impression.html).toMatch(/<p>[•◦▪▲–] Suspicious lesion\.<\/p><p>[•◦▪▲–] Cardiomegaly\.<\/p>/);
+    // one bullet-list item per impression line — a real <ul>, which the prose
+    // editor continues on Enter (same list behavior as the toolbar's Bullets)
+    expect(impression.html).toMatch(
+      /<ul><li><p>Suspicious lesion\.<\/p><\/li><li><p>Cardiomegaly\.<\/p><\/li><\/ul>/
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The editor holds the canonical document and projects it into the store on a
+// debounce, so for a short window the store is BEHIND what the radiologist has
+// typed. Any mutation that reads `sections` in that window would build on the
+// stale copy — and the doc rebuild it triggers would then overwrite the typed
+// text with it. The store flushes the pending projection before every mutation
+// (see projection-bridge); these tests pin that down, since the failure mode is
+// silent data loss.
+describe("pending projection flush", () => {
+  beforeEach(() => {
+    loadFresh(TPL);
+    setPendingProjection(null);
+  });
+
+  // stand in for the editor: text typed into the doc, not yet projected
+  function pendingEdit(text: string) {
+    let ran = false;
+    setPendingProjection(() => {
+      ran = true;
+      const sections = useReportStore.getState().sections.map((sec) =>
+        sec.id !== "sec-findings"
+          ? sec
+          : {
+              ...sec,
+              findings: sec.findings!.map((f) =>
+                f.region !== "Liver"
+                  ? f
+                  : { ...f, items: f.items.map((it) => ({ ...it, text })) }
+              ),
+            }
+      );
+      useReportStore.getState().applyDocProjection(sections);
+    });
+    return () => ran;
+  }
+
+  it("a dictation insert cannot clobber text the editor has not projected yet", () => {
+    const flushed = pendingEdit("Typed but not yet projected.");
+
+    useReportStore
+      .getState()
+      .insertStructured([R({ region: "Heart and Vessels", text: "Cardiomegaly.", abnormal: true })]);
+
+    expect(flushed()).toBe(true);
+    // the typed line survived the dictation into a DIFFERENT finding
+    expect(byRegion("Liver").items[0].text).toBe("Typed but not yet projected.");
+    expect(byRegion("Heart and Vessels").items[0].text).toContain("Cardiomegaly.");
+  });
+
+  it("a structural action flushes first too", () => {
+    const flushed = pendingEdit("Still in the editor.");
+
+    useReportStore.getState().addFinding("sec-findings");
+
+    expect(flushed()).toBe(true);
+    expect(byRegion("Liver").items[0].text).toBe("Still in the editor.");
+  });
+
+  it("flushing is one-shot — a second mutation does not re-run it", () => {
+    let runs = 0;
+    setPendingProjection(() => {
+      runs += 1;
+      useReportStore.getState().applyDocProjection(useReportStore.getState().sections);
+    });
+
+    useReportStore.getState().addFinding("sec-findings");
+    useReportStore.getState().addFinding("sec-findings");
+
+    expect(runs).toBe(1);
+  });
+});
+
+describe("template and report document independence", () => {
+  beforeEach(() => {
+    loadFresh(TPL);
+    vi.clearAllMocks();
+  });
+
+  it("does not rewrite an open report when its source template is updated", async () => {
+    const before = JSON.parse(JSON.stringify(useReportStore.getState().sections));
+    const changedTemplate: Template = {
+      ...TPL,
+      sections: TPL.sections.map((section) =>
+        section.id === "sec-technique"
+          ? { ...section, defaultProse: "<p>A newly edited template technique.</p>" }
+          : section
+      ),
+    };
+
+    await useReportStore.getState().importTemplate(changedTemplate);
+
+    expect(useReportStore.getState().sections).toEqual(before);
+    expect(useReportStore.getState().templates.find((item) => item.id === TPL.id)?.sections)
+      .toEqual(changedTemplate.sections);
+    expect(templatesApi.create).toHaveBeenCalled();
+  });
+
+  it("starts a new independent report whenever a template is loaded", () => {
+    useReportStore.setState({ activeReportId: "existing-report", revision: 7 });
+    const beforeNonce = useReportStore.getState().reportNonce;
+
+    useReportStore.getState().loadTemplate(TPL_NO_CONCLUSION.id);
+
+    const state = useReportStore.getState();
+    expect(state.selectedTemplateId).toBe(TPL_NO_CONCLUSION.id);
+    expect(state.reportNonce).toBe(beforeNonce + 1);
+    expect(state.activeReportId).toBeNull();
+    expect(state.revision).toBe(0);
+  });
+
+  it("replaces exactly one mapped row in a report made from a new free-form template", () => {
+    const document: JSONContent = {
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Technique" }] },
+        { type: "paragraph", content: [{ type: "text", text: "CT without contrast." }] },
+        { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Findings" }] },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Liver:", marks: [{ type: "bold" }] },
+            { type: "text", text: " The liver is normal." },
+          ],
+        },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Lungs:", marks: [{ type: "bold" }] },
+            { type: "text", text: " The lungs are clear." },
+          ],
+        },
+        { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Impression" }] },
+        { type: "paragraph", content: [{ type: "text", text: "No acute abnormality." }] },
+      ],
+    };
+    const custom: Template = {
+      id: "new-free-form-template",
+      name: "New free-form template",
+      modality: "CT",
+      bodyPart: "Chest and abdomen",
+      document,
+      sections: documentToTemplateSections(document),
+    };
+    useReportStore.setState({ templates: [custom] });
+    useReportStore.getState().loadTemplate(custom.id);
+
+    const before = useReportStore.getState().sections;
+    const findingSection = before.find((section) => section.kind === "findings")!;
+    const liver = findingSection.findings!.find((finding) => finding.region === "Liver")!;
+    const lungText = findingSection.findings!.find((finding) => finding.region === "Lungs")!
+      .items[0].text;
+    const techniqueText = before.find((section) => section.name === "Technique")!.html;
+    const impressionText = before.find((section) => section.name === "Impression")!.html;
+
+    useReportStore.getState().insertStructured([
+      R({
+        sectionId: findingSection.id,
+        sectionName: findingSection.name,
+        findingId: liver.items[0].id,
+        region: "Liver",
+        text: "A 2 cm hypodense hepatic lesion is noted.",
+        abnormal: true,
+      }),
+    ]);
+
+    const after = useReportStore.getState().sections;
+    const afterFindings = after.find((section) => section.id === findingSection.id)!;
+    expect(afterFindings.findings!.find((finding) => finding.region === "Liver")!.items[0].text)
+      .toContain("2 cm hypodense hepatic lesion");
+    expect(afterFindings.findings!.find((finding) => finding.region === "Lungs")!.items[0].text)
+      .toBe(lungText);
+    expect(after.find((section) => section.name === "Technique")!.html).toBe(techniqueText);
+    expect(after.find((section) => section.name === "Impression")!.html).toBe(impressionText);
   });
 });

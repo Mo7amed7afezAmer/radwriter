@@ -1,109 +1,59 @@
 "use client";
 
-import { useEffect } from "react";
-import { Clock, AlertTriangle, FileText, CheckCircle2, Copy, Download, Send } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CheckCircle2, FileText } from "lucide-react";
 import PageContainer from "@/components/layout/PageContainer";
 import Header from "@/components/layout/Header";
-import { useUsageStore } from "@/store/usageStore";
+import { apiFetch } from "@/lib/api/client";
 import { timeAgo } from "@/lib/utils";
 
-const WEEK = [12, 18, 9, 22, 16, 25, 18];
-
-const ACTION_META = {
-  copy: { label: "Copied", icon: Copy },
-  extract: { label: "Extracted", icon: Download },
-  send: { label: "Sent", icon: Send },
-} as const;
+interface Summary {
+  total: number;
+  today: number;
+  recent: { id: string; studyDescription: string; updatedAt: string }[];
+}
 
 export default function AnalyticsPage() {
-  const hydrate = useUsageStore((s) => s.hydrate);
-  const summary = useUsageStore((s) => s.summary);
-  const max = Math.max(...WEEK);
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    hydrate();
-  }, [hydrate]);
-
-  const { total, today: countToday, byAction, recent: entries } = summary;
-
-  // First two cards are REAL user usage; the rest stay illustrative.
-  const STATS = [
-    { label: "Reports completed today", value: String(countToday), delta: "you", icon: FileText },
-    { label: "Reports completed (total)", value: String(total), delta: "you", icon: CheckCircle2 },
-    { label: "Abnormal rate", value: "27%", delta: "+3%", icon: AlertTriangle },
-    { label: "Avg. dictation → finish", value: "3m 42s", delta: "−18%", icon: Clock },
-  ];
+    apiFetch<Summary>("/usage/summary")
+      .then(setSummary)
+      .catch(() => setError("Signed-report metrics could not be loaded."));
+  }, []);
 
   return (
     <PageContainer>
-      <Header title="Analytics" subtitle="Reporting throughput and quality at a glance." />
-
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4 p-6">
-        {STATS.map((s) => {
-          const Icon = s.icon;
+      <Header title="Signed reports" subtitle="Server-derived finalization activity for your account." />
+      {error && <p className="px-6 text-[13px]" style={{ color: "var(--abnormal)" }}>{error}</p>}
+      <div className="grid max-w-2xl grid-cols-1 gap-3 px-6 sm:grid-cols-2">
+        {[
+          { label: "Signed today", value: summary?.today ?? "—", icon: FileText },
+          { label: "Signed reports", value: summary?.total ?? "—", icon: CheckCircle2 },
+        ].map((stat) => {
+          const Icon = stat.icon;
           return (
-            <div key={s.label} className="rounded-2xl p-4" style={{ background: "var(--canvas)", boxShadow: "var(--shadow-card)" }}>
-              <div className="flex items-center justify-between">
-                <span className="grid h-9 w-9 place-items-center rounded-xl" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
-                  <Icon size={17} />
-                </span>
-                <span className="text-[11px] font-semibold" style={{ color: "var(--accent)" }}>{s.delta}</span>
-              </div>
-              <div className="mt-3 text-[22px] font-semibold" style={{ color: "var(--text)" }}>{s.value}</div>
-              <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>{s.label}</div>
+            <div key={stat.label} className="rounded-2xl p-5" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
+              <Icon size={18} style={{ color: "var(--accent)" }} />
+              <div className="mt-3 text-[26px] font-semibold" style={{ color: "var(--text)" }}>{stat.value}</div>
+              <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>{stat.label}</div>
             </div>
           );
         })}
       </div>
-
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3 px-6">
-        <div className="rounded-2xl p-5 lg:col-span-2" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
-          <h3 className="mb-4 text-[14px] font-semibold" style={{ color: "var(--text)" }}>Reports this week</h3>
-          <div className="flex h-44 items-end gap-3">
-            {WEEK.map((v, i) => (
-              <div key={i} className="flex flex-1 flex-col items-center gap-2">
-                <div className="w-full rounded-t-lg transition-all" style={{ height: `${(v / max) * 100}%`, background: "var(--accent)", opacity: 0.85 }} />
-                <span className="text-[11px]" style={{ color: "var(--text-subtle)" }}>{["M", "T", "W", "T", "F", "S", "S"][i]}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="rounded-2xl p-5" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
-          <h3 className="mb-3 text-[14px] font-semibold" style={{ color: "var(--text)" }}>Your usage</h3>
-          <div className="mb-4 grid grid-cols-3 gap-2">
-            {(["copy", "extract", "send"] as const).map((a) => {
-              const Icon = ACTION_META[a].icon;
-              return (
-                <div key={a} className="rounded-xl p-2.5 text-center" style={{ background: "var(--canvas)" }}>
-                  <Icon size={15} style={{ color: "var(--accent)", margin: "0 auto" }} />
-                  <div className="mt-1 text-[18px] font-semibold" style={{ color: "var(--text)" }}>{byAction[a] || 0}</div>
-                  <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>{ACTION_META[a].label}</div>
-                </div>
-              );
-            })}
-          </div>
-          <div className="mb-2 text-[12px] font-medium" style={{ color: "var(--text-muted)" }}>Recent</div>
-          {entries.length === 0 ? (
-            <p className="text-[12px]" style={{ color: "var(--text-subtle)" }}>
-              No completed reports yet. Click <strong>Finish</strong> on a report to record usage.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {entries.slice(0, 6).map((e) => {
-                const Icon = ACTION_META[e.action].icon;
-                return (
-                  <div key={e.id} className="flex items-center gap-2">
-                    <Icon size={13} style={{ color: "var(--text-muted)" }} />
-                    <span className="truncate text-[12px]" style={{ color: "var(--text)" }}>{e.title}</span>
-                    <span className="ml-auto shrink-0 text-[11px]" style={{ color: "var(--text-subtle)" }}>{timeAgo(e.at)}</span>
-                  </div>
-                );
-              })}
+      <section className="mx-6 mt-5 max-w-2xl rounded-2xl p-5" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
+        <h2 className="text-[14px] font-semibold" style={{ color: "var(--text)" }}>Recently signed</h2>
+        <div className="mt-3 space-y-2">
+          {summary?.recent.length ? summary.recent.map((report) => (
+            <div key={report.id} className="flex gap-3 text-[13px]">
+              <CheckCircle2 size={15} className="mt-0.5 shrink-0" style={{ color: "var(--accent)" }} />
+              <span className="min-w-0 flex-1 truncate" style={{ color: "var(--text)" }}>{report.studyDescription}</span>
+              <span className="shrink-0 text-[11px]" style={{ color: "var(--text-subtle)" }}>{timeAgo(report.updatedAt)}</span>
             </div>
-          )}
+          )) : <p className="text-[13px]" style={{ color: "var(--text-subtle)" }}>No signed reports yet.</p>}
         </div>
-      </div>
+      </section>
     </PageContainer>
   );
 }

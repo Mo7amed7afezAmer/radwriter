@@ -13,6 +13,7 @@ import { createHash, randomUUID } from "crypto";
 import { PrismaService } from "../prisma/prisma.service";
 import { AuditService } from "../common/audit.service";
 import { AccountTypeValue } from "./dto";
+import { SubscriptionProvisioningService } from "../billing/subscription-provisioning.service";
 
 const BCRYPT_ROUNDS = 12;
 
@@ -44,7 +45,8 @@ export class AuthService {
     private prisma: PrismaService,
     private jwt: JwtService,
     private config: ConfigService,
-    private audit: AuditService
+    private audit: AuditService,
+    private subscriptions: SubscriptionProvisioningService
   ) {}
 
   private hashToken(token: string): string {
@@ -92,19 +94,44 @@ export class AuthService {
     };
   }
 
-  async issueTokens(userId: string, email: string, roles: string[], permissions: string[]) {
+  async issueTokens(
+    userId: string,
+    email: string,
+    roles: string[],
+    permissions: string[],
+    mustChangePassword: boolean,
+    authVersion: number
+  ) {
     const accessSecret = this.config.get<string>("jwt.accessSecret");
     const refreshSecret = this.config.get<string>("jwt.refreshSecret");
     const accessToken = await this.jwt.signAsync(
-      { sub: userId, email, roles, permissions, type: "access" },
-      { secret: accessSecret, expiresIn: this.config.get<string>("jwt.accessTtl") } as any
+      {
+        sub: userId,
+        email,
+        roles,
+        permissions,
+        type: "access",
+        mustChangePassword,
+        ver: authVersion,
+      },
+      {
+        secret: accessSecret,
+        expiresIn: this.config.get<string>("jwt.accessTtl"),
+        issuer: this.config.get<string>("jwt.issuer"),
+        audience: this.config.get<string>("jwt.audience"),
+      } as any
     );
     // jti makes every refresh token unique: two tokens minted for the same user
     // within the same second would otherwise be byte-identical (same sub/iat/exp),
     // hash-collide in the store, and trip rotation/reuse detection falsely.
     const refreshToken = await this.jwt.signAsync(
-      { sub: userId, email, type: "refresh", jti: randomUUID() },
-      { secret: refreshSecret, expiresIn: this.config.get<string>("jwt.refreshTtl") } as any
+      { sub: userId, email, type: "refresh", jti: randomUUID(), ver: authVersion },
+      {
+        secret: refreshSecret,
+        expiresIn: this.config.get<string>("jwt.refreshTtl"),
+        issuer: this.config.get<string>("jwt.issuer"),
+        audience: this.config.get<string>("jwt.audience"),
+      } as any
     );
 
     // store hashed refresh token (rotation)
@@ -140,8 +167,15 @@ export class AuthService {
     if (!ok) throw new UnauthorizedException("Invalid credentials");
     if (!user.active) throw new UnauthorizedException("Account is deactivated");
 
-    const { roles, permissions } = await this.userClaims(user.id);
-    const tokens = await this.issueTokens(user.id, user.email, roles, permissions);
+    const { user: current, roles, permissions } = await this.userClaims(user.id);
+    const tokens = await this.issueTokens(
+      current.id,
+      current.email,
+      roles,
+      permissions,
+      current.mustChangePassword,
+      current.authVersion
+    );
     this.audit.log(user.id, "login", "auth");
     return { ...tokens, user: this.publicUser(user, roles) };
   }
@@ -170,18 +204,29 @@ export class AuthService {
 
     const roleId = await this.signupRoleId();
     const passwordHash = await bcrypt.hash(input.password, BCRYPT_ROUNDS);
+    const userId = randomUUID();
     let user;
     try {
-      user = await this.prisma.user.create({
-        data: {
-          email,
-          name: input.name,
-          passwordHash,
-          accountType: input.accountType,
-          organizationName:
-            input.accountType === "ORGANIZATION" ? input.organizationName ?? null : null,
-          roles: { create: { roleId } },
-        },
+      user = await this.prisma.$transaction(async (tx) => {
+        const organizationName =
+          input.accountType === "ORGANIZATION"
+            ? input.organizationName ?? input.name
+            : `${input.name} personal workspace`;
+        await tx.organization.create({ data: { id: userId, name: organizationName } });
+        const created = await tx.user.create({
+          data: {
+            id: userId,
+            organizationId: userId,
+            email,
+            name: input.name,
+            passwordHash,
+            accountType: input.accountType,
+            organizationName: input.accountType === "ORGANIZATION" ? organizationName : null,
+            roles: { create: { roleId } },
+          },
+        });
+        await this.subscriptions.createFreeForUser(tx, created.id);
+        return created;
       });
     } catch (err: any) {
       // two concurrent registrations with the same email — the unique index wins
@@ -190,8 +235,15 @@ export class AuthService {
       throw err;
     }
 
-    const { roles, permissions } = await this.userClaims(user.id);
-    const tokens = await this.issueTokens(user.id, user.email, roles, permissions);
+    const { user: current, roles, permissions } = await this.userClaims(user.id);
+    const tokens = await this.issueTokens(
+      current.id,
+      current.email,
+      roles,
+      permissions,
+      current.mustChangePassword,
+      current.authVersion
+    );
     this.audit.log(user.id, "register", "auth", { accountType: input.accountType });
     return { ...tokens, user: this.publicUser(user, roles) };
   }
@@ -238,27 +290,43 @@ export class AuthService {
     let firstLogin = false;
 
     if (!user) {
-      // same email already registered with a password → link the Google identity
+      // Never link a federated credential to an existing account merely because
+      // the email matches.  That is an account-takeover primitive; linking must
+      // be an authenticated, explicit workflow.
       const byEmail = await this.prisma.user.findUnique({ where: { email } });
       if (byEmail) {
-        user = await this.prisma.user.update({
-          where: { id: byEmail.id },
-          data: { googleId: info.sub },
-        });
+        throw new ConflictException(
+          "An account with this email already exists. Sign in with its existing method to link Google."
+        );
       } else {
+        if (!this.config.get<boolean>("auth.allowRegistration")) {
+          throw new ForbiddenException("Self-registration is disabled on this server");
+        }
         const roleId = await this.signupRoleId();
         const accountType = input.accountType ?? "INDIVIDUAL";
-        user = await this.prisma.user.create({
-          data: {
-            email,
-            name: info.name || email.split("@")[0],
-            googleId: info.sub,
-            passwordHash: null, // Google-only account; password login is blocked
-            accountType,
-            organizationName:
-              accountType === "ORGANIZATION" ? input.organizationName ?? null : null,
-            roles: { create: { roleId } },
-          },
+        const userId = randomUUID();
+        const name = info.name || email.split("@")[0];
+        const organizationName =
+          accountType === "ORGANIZATION"
+            ? input.organizationName ?? name
+            : `${name} personal workspace`;
+        user = await this.prisma.$transaction(async (tx) => {
+          await tx.organization.create({ data: { id: userId, name: organizationName } });
+          const created = await tx.user.create({
+            data: {
+              id: userId,
+              organizationId: userId,
+              email,
+              name,
+              googleId: info.sub,
+              passwordHash: null,
+              accountType,
+              organizationName: accountType === "ORGANIZATION" ? organizationName : null,
+              roles: { create: { roleId } },
+            },
+          });
+          await this.subscriptions.createFreeForUser(tx, created.id);
+          return created;
         });
         firstLogin = true;
       }
@@ -266,8 +334,15 @@ export class AuthService {
 
     if (!user.active) throw new UnauthorizedException("Account is deactivated");
 
-    const { roles, permissions } = await this.userClaims(user.id);
-    const tokens = await this.issueTokens(user.id, user.email, roles, permissions);
+    const { user: current, roles, permissions } = await this.userClaims(user.id);
+    const tokens = await this.issueTokens(
+      current.id,
+      current.email,
+      roles,
+      permissions,
+      current.mustChangePassword,
+      current.authVersion
+    );
     this.audit.log(user.id, firstLogin ? "register-google" : "login-google", "auth");
     return { ...tokens, user: this.publicUser(user, roles) };
   }
@@ -276,10 +351,19 @@ export class AuthService {
     const refreshSecret = this.config.get<string>("jwt.refreshSecret");
     let payload: any;
     try {
-      payload = await this.jwt.verifyAsync(refreshToken, { secret: refreshSecret });
+      payload = await this.jwt.verifyAsync(refreshToken, {
+        secret: refreshSecret,
+        issuer: this.config.get<string>("jwt.issuer"),
+        audience: this.config.get<string>("jwt.audience"),
+      });
     } catch {
       throw new UnauthorizedException("Invalid refresh token");
     }
+    if (payload?.type !== "refresh") throw new UnauthorizedException("Invalid refresh token");
+    // Reject stale credentials before mutating their refresh-token row. A
+    // password reset / deactivation must not cause an old token to rotate.
+    const { user, roles, permissions } = await this.userClaims(payload.sub);
+    if (payload.ver !== user.authVersion) throw new UnauthorizedException("Refresh token revoked");
     const tokenHash = this.hashToken(refreshToken);
     // prefer an active row if legacy (pre-jti) duplicates share this hash
     const stored = await this.prisma.refreshToken.findFirst({
@@ -312,8 +396,14 @@ export class AuthService {
       throw new UnauthorizedException("Refresh token revoked");
     }
 
-    const { roles, permissions } = await this.userClaims(payload.sub);
-    return this.issueTokens(payload.sub, payload.email, roles, permissions);
+    return this.issueTokens(
+      user.id,
+      user.email,
+      roles,
+      permissions,
+      user.mustChangePassword,
+      user.authVersion
+    );
   }
 
   // Revoke the presented refresh token. Idempotent — logging out twice, or with
@@ -347,7 +437,7 @@ export class AuthService {
     await this.prisma.$transaction([
       this.prisma.user.update({
         where: { id: userId },
-        data: { passwordHash, mustChangePassword: false },
+        data: { passwordHash, mustChangePassword: false, authVersion: { increment: 1 } },
       }),
       // revoke every session — other devices must log in again
       this.prisma.refreshToken.updateMany({
@@ -358,9 +448,16 @@ export class AuthService {
     this.audit.log(userId, "change-password", "auth");
 
     // issue a fresh pair so the current device stays logged in
-    const { roles, permissions } = await this.userClaims(userId);
-    const tokens = await this.issueTokens(userId, user.email, roles, permissions);
-    return { ...tokens, user: this.publicUser({ ...user, mustChangePassword: false }, roles) };
+    const { user: fresh, roles, permissions } = await this.userClaims(userId);
+    const tokens = await this.issueTokens(
+      fresh.id,
+      fresh.email,
+      roles,
+      permissions,
+      fresh.mustChangePassword,
+      fresh.authVersion
+    );
+    return { ...tokens, user: this.publicUser(fresh, roles) };
   }
 
   async me(userId: string) {

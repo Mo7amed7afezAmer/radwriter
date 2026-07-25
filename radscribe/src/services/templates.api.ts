@@ -26,6 +26,10 @@ function toWire(t: Template) {
     name: t.name,
     modality: t.modality,
     bodyPart: t.bodyPart,
+    description: t.description,
+    version: t.version ?? 1,
+    document: t.document,
+    editorSettings: t.editorSettings,
     sections: t.sections.map((s) => ({
       name: s.name,
       kind: s.kind,

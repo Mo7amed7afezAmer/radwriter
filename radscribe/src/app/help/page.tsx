@@ -10,7 +10,7 @@ const TOPICS = [
   { icon: AudioWaveform, title: "Dictate at the cursor", body: "Click anywhere in the report to place your cursor — a small wavy-audio icon appears just above it. Click the icon, speak a phrase, and it's transcribed (grammar & punctuation corrected only, no re-structuring) and inserted right where the cursor is. Click again to stop." },
   { icon: ClipboardCheck, title: "Review workflow", body: "Switch the Scribe panel to Review to check the transcript before it touches the report. Each dictated take collects in an editable box — fix any mis-heard words, dictate more, then click Apply to structure and insert it." },
   { icon: ImagePlus, title: "Attach images to findings", body: "Select a finding and attach an image — it appears in the side rail beside that finding, never inline in the report text." },
-  { icon: Workflow, title: "Send to your systems", body: "Connect EHR (FHIR), RIS (HL7 v2), PACS (DICOM SR) or a generic webhook. The report Send menu routes through the matching adapter." },
+  { icon: Workflow, title: "External systems", body: "This distribution does not send reports or fetch worklists from external systems. A separately validated FHIR, HL7, DICOM, or webhook adapter is required before that workflow can be enabled." },
 ];
 
 export default function HelpPage() {
@@ -34,8 +34,7 @@ export default function HelpPage() {
       <div className="mt-4 rounded-2xl p-6" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)" }}>
         <h3 className="text-[14px] font-semibold" style={{ color: "var(--text)" }}>Keyboard & login</h3>
         <p className="mt-1 text-[13px]" style={{ color: "var(--text-muted)" }}>
-          Default credentials: <code>admin@radscribe.local</code> / <code>Admin123!</code>. The app stays fully usable
-          if the backend is offline — your edits are kept locally and sync when the API returns.
+          Your deployment administrator provisions the initial account through the one-time database initialization job. An authenticated API connection is required to create, restore, and save reports; the app does not keep report content in browser storage.
         </p>
       </div>
     </PageContainer>

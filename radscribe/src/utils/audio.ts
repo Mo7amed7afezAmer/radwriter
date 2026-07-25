@@ -10,6 +10,97 @@ export interface Recording {
   cancel: () => void;
 }
 
+const MIN_RECORDING_MS = 250;
+const FRAME_MS = 20;
+const MIN_ACTIVE_MS = 100;
+const MIN_PEAK = 0.02;
+const MIN_FRAME_RMS = 0.006;
+
+export interface SpeechActivity {
+  durationMs: number;
+  peak: number;
+  rms: number;
+  activeMs: number;
+  detected: boolean;
+}
+
+/**
+ * Lightweight client-side voice activity detection. MediaRecorder produces a
+ * perfectly valid file even when nobody speaks; sending that silence to an
+ * ASR model can produce a hallucinated transcript. We require sustained audio
+ * above both an absolute floor and the recording's own background-noise floor.
+ */
+export function analyzeSpeechActivity(
+  samples: Float32Array,
+  sampleRate: number
+): SpeechActivity {
+  const durationMs = sampleRate > 0 ? (samples.length / sampleRate) * 1000 : 0;
+  if (!samples.length || sampleRate <= 0) {
+    return { durationMs: 0, peak: 0, rms: 0, activeMs: 0, detected: false };
+  }
+
+  let peak = 0;
+  let sumSquares = 0;
+  for (const sample of samples) {
+    const amplitude = Math.abs(sample);
+    if (amplitude > peak) peak = amplitude;
+    sumSquares += sample * sample;
+  }
+  const rms = Math.sqrt(sumSquares / samples.length);
+
+  const frameSize = Math.max(1, Math.round((sampleRate * FRAME_MS) / 1000));
+  const frameLevels: number[] = [];
+  for (let start = 0; start < samples.length; start += frameSize) {
+    const end = Math.min(samples.length, start + frameSize);
+    let frameSquares = 0;
+    for (let index = start; index < end; index += 1) {
+      frameSquares += samples[index] * samples[index];
+    }
+    frameLevels.push(Math.sqrt(frameSquares / (end - start)));
+  }
+
+  const sortedLevels = [...frameLevels].sort((a, b) => a - b);
+  const noiseFloor = sortedLevels[Math.floor((sortedLevels.length - 1) * 0.2)] ?? 0;
+  const activityThreshold = Math.max(MIN_FRAME_RMS, noiseFloor * 2.2);
+  let activeFrames = 0;
+  let longestRun = 0;
+  let currentRun = 0;
+  for (const level of frameLevels) {
+    if (level >= activityThreshold) {
+      activeFrames += 1;
+      currentRun += 1;
+      longestRun = Math.max(longestRun, currentRun);
+    } else {
+      currentRun = 0;
+    }
+  }
+
+  const activeMs = activeFrames * FRAME_MS;
+  const sustainedMs = longestRun * FRAME_MS;
+  const detected =
+    durationMs >= MIN_RECORDING_MS &&
+    peak >= MIN_PEAK &&
+    rms >= MIN_FRAME_RMS / 2 &&
+    activeMs >= MIN_ACTIVE_MS &&
+    sustainedMs >= MIN_ACTIVE_MS / 2;
+
+  return { durationMs, peak, rms, activeMs, detected };
+}
+
+function downmixToMono(audioBuffer: AudioBuffer): Float32Array {
+  const numCh = audioBuffer.numberOfChannels;
+  const srcLen = audioBuffer.length;
+  if (numCh === 1) return audioBuffer.getChannelData(0);
+
+  const mono = new Float32Array(srcLen);
+  const inv = 1 / numCh;
+  for (let channel = 0; channel < numCh; channel += 1) {
+    const data = audioBuffer.getChannelData(channel);
+    for (let index = 0; index < srcLen; index += 1) mono[index] += data[index] * inv;
+  }
+  return mono;
+}
+
 export async function startRecording(): Promise<Recording> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   const mr = new MediaRecorder(stream);
@@ -61,29 +152,20 @@ export async function blobToWavBase64(blob: Blob): Promise<string> {
     window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
   const ctx = new OfflineCtx(1, 1, 16000);
   const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+  if (!analyzeSpeechActivity(downmixToMono(audioBuffer), audioBuffer.sampleRate).detected) {
+    return "";
+  }
   const wav = encodeWavMono16(audioBuffer, 16000);
   return blobToBase64(new Blob([wav]));
 }
 
 // Encode an AudioBuffer to a mono 16-bit PCM WAV, resampled to targetRate.
 export function encodeWavMono16(audioBuffer: AudioBuffer, targetRate = 16000): ArrayBuffer {
-  const numCh = audioBuffer.numberOfChannels;
   const srcLen = audioBuffer.length;
   const srcRate = audioBuffer.sampleRate;
 
-  // Downmix to mono — mono input is used as-is (no copy); multi-channel hoists
-  // the 1/numCh out of the inner loop (multiply beats divide per sample)
-  let mono: Float32Array;
-  if (numCh === 1) {
-    mono = audioBuffer.getChannelData(0);
-  } else {
-    mono = new Float32Array(srcLen);
-    const inv = 1 / numCh;
-    for (let c = 0; c < numCh; c++) {
-      const data = audioBuffer.getChannelData(c);
-      for (let i = 0; i < srcLen; i++) mono[i] += data[i] * inv;
-    }
-  }
+  // Downmix to mono — mono input is used as-is (no copy).
+  const mono = downmixToMono(audioBuffer);
 
   // Linear-interpolation resample to targetRate
   const rate = targetRate && targetRate < srcRate ? targetRate : srcRate;

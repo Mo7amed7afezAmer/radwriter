@@ -71,3 +71,44 @@ describe("report-format finding images", () => {
     expect(cells[1]).toContain('width="170"');
   });
 });
+
+describe("report-format live editor document", () => {
+  it("preserves the template editor's exact list structure and inline formatting", () => {
+    const documentHtml = [
+      '<h2 data-section-key="findings">Findings</h2>',
+      '<ul data-list-style="square">',
+      '<li><p><strong>Lungs:</strong> Clear.</p>',
+      '<ol><li><p><em>First nested point</em></p></li></ol>',
+      '</li></ul>',
+      '<h2 data-section-key="impression">Impression</h2>',
+      '<p style="text-align: center"><u>No acute abnormality.</u></p>',
+    ].join("");
+
+    const html = reportToHtml("MRI Brain", sections, null, settings, documentHtml);
+
+    expect(html).toContain('<div class="rd-export"><p');
+    expect(html).toContain(">Findings</p>");
+    expect(html).toContain('<ul data-list-style="square" style="');
+    expect(html).toContain("list-style-type:square");
+    expect(html).toContain('<ol style="');
+    expect(html).toContain("list-style-type:decimal");
+    expect(html).toContain("<em>First nested point</em>");
+    expect(html).toContain('<p style="text-align: center"><u>No acute abnormality.</u></p>');
+    expect(html).toContain('.rd-export ul[data-list-style="square"]');
+    expect(html).not.toContain("data-export-markers");
+    expect(html).not.toContain('aria-hidden="true"');
+    expect(html).not.toMatch(/<h[1-6]\b/i);
+    expect(html).not.toContain("data-section-key");
+  });
+
+  it("removes editor-only node ids and dictation highlights from export", () => {
+    const documentHtml =
+      '<h2 data-node-id="heading-1">Findings</h2><p data-node-id="p-1" data-inserted="true">Text</p>';
+
+    const html = reportToHtml("MRI Brain", sections, null, settings, documentHtml);
+
+    expect(html).not.toContain("data-node-id");
+    expect(html).not.toContain("data-inserted");
+    expect(html).toContain("<p>Text</p>");
+  });
+});

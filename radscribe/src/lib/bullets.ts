@@ -38,24 +38,25 @@ export function bulletGlyph(shape: BulletShape | undefined): string {
 }
 
 // ============================================================
-// Literal bullet glyphs — real, editable characters typed INTO the document
-// (the Insert Bullet tool + the prose editor's auto-continue / indent behavior),
-// as opposed to the auto-managed structural markers above. These behave like
-// normal text: selectable, copyable, draggable, and movable with the surrounding
-// characters. The ORDER is also the indent hierarchy: Tab in the prose editor
-// steps deeper through this list, Shift-Tab steps back.
+// Toolbar bullet library — the five markers the Bullets split button offers
+// for PROSE lists. `glyph` is what the picker shows; `style` is the value
+// written to the bulletList node's listStyle attribute (rendered as
+// data-list-style, which globals.css maps to list-style-type / ::marker).
 // ============================================================
-export const INSERT_BULLET_GLYPHS = ["•", "◦", "▪", "▲", "–"] as const;
-export type InsertBulletGlyph = (typeof INSERT_BULLET_GLYPHS)[number];
-
-// Matches a line's leading bullet prefix: optional indent (space / nbsp) + one
-// literal bullet glyph + an optional single separator space. Group 1 = indent,
-// group 2 = the bullet glyph, group 3 = the separator.
-export const BULLET_LINE_RE = /^([  ]*)([•◦▪▲–])([  ]?)/;
-
-// One indent step = three non-breaking spaces (literal, so the indent moves and
-// copies with the text instead of being a CSS margin).
-export const BULLET_INDENT_UNIT = "   ";
+export const BULLET_LIST_OPTIONS = [
+  { glyph: "•", style: "disc" },
+  { glyph: "◦", style: "circle" },
+  { glyph: "▪", style: "square" },
+  { glyph: "▲", style: "triangle" },
+  { glyph: "–", style: "dash" },
+] as const;
+export type BulletListStyle = BulletShape | "triangle";
+export const BULLET_LIST_STYLE_VALUES: readonly string[] = [
+  ...BULLET_LIST_OPTIONS.map((o) => o.style),
+  "square-hollow",
+  "arrow",
+  "diamond",
+];
 
 // ============================================================
 // List-style presets — a Word-style "list gallery" of bullet HIERARCHIES.
@@ -90,6 +91,33 @@ export const LIST_PRESETS: ListPreset[] = [
 // Font-size multiplier for a bullet glyph (1 = same size as the text).
 export function bulletScale(shape: BulletShape | undefined): number {
   return BULLET_SHAPES.find((b) => b.key === shape)?.scale ?? 1;
+}
+
+// ============================================================
+// Multilevel list depth (Word's Tab / Shift-Tab nesting).
+//
+// The report has ONE repeating three-shape bullet hierarchy — organ →
+// finding → parameter — and subpoints continue it instead of stopping at
+// the third rung. A subpoint at depth L therefore takes hierarchy rung
+// (2 + L) % 3: depth 0 is the parameter bullet (what every existing report
+// already renders), depth 1 wraps back to the organ bullet, and so on. That
+// reproduces Word's repeating cycle while leaving depth 0 untouched.
+// ============================================================
+
+// Word stops at nine levels; so do we. Depth is 0-based, hence 8.
+export const MAX_SUBPOINT_LEVEL = 8;
+
+export function clampLevel(level: number | undefined): number {
+  if (!Number.isFinite(level as number)) return 0;
+  return Math.min(MAX_SUBPOINT_LEVEL, Math.max(0, Math.floor(level as number)));
+}
+
+// `hierarchy` is [organ, finding, parameter] — the three configured shapes.
+export function subpointShapeAtLevel(
+  hierarchy: readonly [BulletShape, BulletShape, BulletShape],
+  level: number
+): BulletShape {
+  return hierarchy[(2 + clampLevel(level)) % 3];
 }
 
 // ============================================================

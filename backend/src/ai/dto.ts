@@ -4,6 +4,7 @@ import {
   IsBoolean,
   IsIn,
   IsOptional,
+  IsObject,
   IsString,
   MaxLength,
   ValidateNested,
@@ -14,6 +15,8 @@ import { Type } from "class-transformer";
 const AUDIO_BASE64_MAX = 70_000_000;
 const TRANSCRIPT_MAX = 200_000;
 const TEXT_MAX = 20_000;
+const EDIT_INSTRUCTION_MAX = 2_000;
+const STRUCTURING_INSTRUCTIONS_MAX = 2_000;
 
 export class TranscribeDto {
   @IsString()
@@ -23,6 +26,34 @@ export class TranscribeDto {
   @IsString()
   @MaxLength(100)
   mimeType: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  reportId?: string;
+}
+
+export class SelectedTextEditDto {
+  @IsString()
+  @MaxLength(TEXT_MAX)
+  selectedText: string;
+
+  @IsString()
+  @MaxLength(EDIT_INSTRUCTION_MAX)
+  instruction: string;
+
+  @IsIn([
+    "concise",
+    "restructure",
+    "grammar",
+    "standardize",
+    "bullets",
+    "paragraph",
+    "split",
+    "combine",
+    "custom",
+  ])
+  action: string;
 
   @IsOptional()
   @IsString()
@@ -50,6 +81,13 @@ export class SectionDescriptorDto {
   @IsString() @MaxLength(191) name: string;
   @IsIn(["prose", "findings"]) kind: "prose" | "findings";
   @IsBoolean() grouped: boolean;
+
+  // Complete current prose for this live document section. Findings sections
+  // use the id-addressable findings/subpoints arrays below instead.
+  @IsOptional()
+  @IsString()
+  @MaxLength(TEXT_MAX)
+  text?: string;
 
   @IsOptional()
   @IsArray()
@@ -80,10 +118,9 @@ export class ImpressionDto {
   @MaxLength(TRANSCRIPT_MAX)
   report: string;
 
-  @IsOptional()
   @IsString()
   @MaxLength(64)
-  reportId?: string;
+  reportId: string;
 }
 
 export class StructureDto {
@@ -110,8 +147,36 @@ export class StructureDto {
   @IsString({ each: true })
   regions?: string[];
 
-  @IsOptional()
   @IsString()
   @MaxLength(64)
-  reportId?: string;
+  reportId: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(STRUCTURING_INSTRUCTIONS_MAX)
+  structuringInstructions?: string;
+}
+
+export class StructureDocumentDto {
+  @IsString()
+  @MaxLength(TRANSCRIPT_MAX)
+  transcript: string;
+
+  @IsString()
+  @MaxLength(32)
+  mode: string;
+
+  // Recursively validated and bounded by AiService before it is sent to the
+  // model. @IsObject rejects arrays/primitives at the HTTP boundary.
+  @IsObject()
+  document: Record<string, unknown>;
+
+  @IsString()
+  @MaxLength(64)
+  reportId: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(STRUCTURING_INSTRUCTIONS_MAX)
+  structuringInstructions?: string;
 }

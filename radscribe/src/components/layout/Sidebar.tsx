@@ -16,6 +16,7 @@ import {
   CircleUserRound,
   CircleHelp,
   ShieldCheck,
+  CreditCard,
   LogOut,
   ChevronUp,
   type LucideIcon,
@@ -163,6 +164,9 @@ function ProfileMenu({ expanded }: { expanded: boolean }) {
           <button type="button" role="menuitem" onClick={() => { setOpen(false); openSettings(); }} className={itemCls} style={{ color: "var(--text)" }}>
             <Settings size={16} className="shrink-0" /> Settings
           </button>
+          <button type="button" role="menuitem" onClick={() => go("/pricing")} className={itemCls} style={{ color: "var(--text)" }}>
+            <CreditCard size={16} className="shrink-0" /> Plans & usage
+          </button>
           <button type="button" role="menuitem" onClick={() => toggleTheme()} className={itemCls} style={{ color: "var(--text)" }}>
             {theme === "dark" ? <Sun size={16} className="shrink-0" /> : <Moon size={16} className="shrink-0" />}
             {theme === "dark" ? "Light mode" : "Dark mode"}
@@ -239,10 +243,10 @@ export default function Sidebar() {
             expanded ? "gap-2 px-3" : "justify-center"
           )}
           style={{ color: "var(--text-muted)" }}
-          title="HIPAA-ready"
+          title="Secure session controls enabled"
         >
           <ShieldCheck size={17} className="shrink-0" />
-          {expanded && <span className="text-[12px] font-medium">HIPAA-ready</span>}
+          {expanded && <span className="text-[12px] font-medium">Secure session</span>}
         </div>
       </div>
     </aside>

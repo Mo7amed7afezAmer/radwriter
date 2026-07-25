@@ -54,7 +54,6 @@ services:
       NODE_ENV: production
     command: >
       sh -c "npx prisma migrate deploy &&
-             node dist/prisma/seed.js &&
              node dist/src/main.js"
     depends_on:
       mysql:
@@ -66,6 +65,25 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+
+  # Run once on a new environment with:
+  # docker compose --profile bootstrap run --rm bootstrap
+  # Keeping this outside the API startup prevents an accidental rollout from
+  # recreating privileged accounts or altering starter content.
+  bootstrap:
+    build:
+      context: ../backend
+    profiles: ["bootstrap"]
+    env_file: .env.production
+    environment:
+      DATABASE_URL: mysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}
+      NODE_ENV: production
+    command: >
+      sh -c "npx prisma migrate deploy && node dist/prisma/seed.js"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks: [internal]
 
   mysql:
     image: mysql:8
@@ -85,7 +103,8 @@ services:
       retries: 20
     networks: [internal]
 
-  # Nightly logical backups with 14-day retention, written to the backups volume.
+  # Nightly local logical backup. An encrypted, monitored OFFSITE replication
+  # target is a mandatory deployment gate; this volume alone is not recovery.
   backup:
     image: mysql:8
     restart: unless-stopped

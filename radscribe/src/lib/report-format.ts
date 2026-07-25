@@ -1,6 +1,6 @@
 import type { ReportSection, Finding, Patient, ReportSettings, ListStyle } from "@/types";
 import { htmlToText } from "@/lib/utils";
-import { bulletGlyph, bulletScale, listMarker } from "@/lib/bullets";
+import { bulletGlyph, bulletScale, listMarker, clampLevel, subpointShapeAtLevel } from "@/lib/bullets";
 import type { BulletShape } from "@/lib/bullets";
 import { unwrapTextBox, wrapTextBox } from "@/lib/text-box";
 
@@ -83,9 +83,19 @@ function findingToHtml(
   const boxLine = (lineHtml: string, boxedInner: string | null) =>
     boxedInner !== null ? wrapTextBox(lineHtml) : lineHtml;
 
+  // Subpoints carry a multilevel-list depth: each level indents one more step
+  // and takes the next rung of the repeating organ → finding → parameter bullet
+  // cycle, so the exported report nests exactly like the editor.
+  const subHierarchy = [s.organBullet, s.findingBullet, s.subpointBullet] as const;
   const subs = (f.subpoints || []).filter((sp) => sp.text);
   const subHtml = subs
-    .map((sp) => `<div style="${HANG_NESTED}">${subG}${GAP}${sp.text}</div>`)
+    .map((sp) => {
+      const level = clampLevel(sp.level);
+      const glyph = level === 0 ? subG : glyphHtml(subpointShapeAtLevel(subHierarchy, level));
+      const indent = 3.15 + level * 1.4; // depth 0 keeps the historical HANG_NESTED
+      const style = `margin-left:${indent}em;text-indent:-1.75em`;
+      return `<div style="${style}">${glyph}${GAP}${sp.text}</div>`;
+    })
     .join("");
 
   // indent=true → grouped organ sub-bullets (keep global finding glyph);
@@ -220,22 +230,144 @@ export function reportToHtml(
   title: string,
   sections: ReportSection[],
   patient: Patient | null | undefined,
-  settings: ReportSettings
+  settings: ReportSettings,
+  documentHtml?: string
 ): string {
   const patientBlock = buildPatientBlockHtml(patient);
+  const body = documentHtml?.trim()
+    ? `<div class="rd-export">${sanitizeEditorDocumentHtml(documentHtml, settings)}</div>`
+    : sectionsToHtml(sections, settings);
+  const fontFamily =
+    settings.fontFamily === "System"
+      ? "-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif"
+      : `${settings.fontFamily},Georgia,serif`;
+  const documentStyles = editorDocumentStyles(settings);
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeText(
     title
-  )}</title></head><body style="font-family:${settings.fontFamily},Georgia,serif;font-size:${
+  )}</title><style>${documentStyles}</style></head><body style="font-family:${fontFamily};font-size:${
     settings.fontSize
   }px;line-height:${settings.lineSpacing};max-width:760px;margin:24px auto;color:#1d1d1f${
     settings.defaultItalic ? ";font-style:italic" : ""
   }">
   ${patientBlock}
-  <h2 style="text-align:center;margin:0 0 4px">${escapeText(title)}</h2>
+  <p style="text-align:center;margin:0 0 4px;font-size:1.5em;font-weight:bold">${escapeText(title)}</p>
   <hr/>
-  ${sectionsToHtml(sections, settings)}
+  ${body}
   ${buildSignatureHtml(settings)}
   </body></html>`;
+}
+
+// The continuous TipTap document is the visual source of truth. Exporting this
+// HTML directly preserves the exact block order, nested ul/ol structure,
+// headings, alignment, and bold/italic/underline marks authored in the template
+// editor. The old sections renderer remains as a fallback for callers without a
+// mounted editor (tests, server-side flows, and legacy reports).
+function sanitizeEditorDocumentHtml(html: string, settings: ReportSettings): string {
+  const cleaned = inlineTextBoxes(html)
+    .replace(/\sdata-node-id="[^"]*"/g, "")
+    .replace(/\sdata-inserted="true"/g, "")
+    .replace(/\sdata-section-key="[^"]*"/g, "");
+
+  if (typeof DOMParser === "undefined") return cleaned;
+  const parsed = new DOMParser().parseFromString(`<div>${cleaned}</div>`, "text/html");
+  const root = parsed.body.firstElementChild;
+  if (!root) return cleaned;
+
+  const appendStyle = (element: Element, declaration: string) => {
+    const current = element.getAttribute("style")?.trim().replace(/;$/, "") || "";
+    element.setAttribute("style", current ? `${current};${declaration}` : declaration);
+  };
+
+  // Word attaches collapse/expand chevrons to h1-h6 outline paragraphs. Keep
+  // the editor's exact visual heading treatment, but export ordinary paragraphs
+  // so section names are never collapsible.
+  Array.from(root.querySelectorAll("h1,h2,h3,h4,h5,h6")).forEach((heading) => {
+    const paragraph = parsed.createElement("p");
+    for (const attribute of Array.from(heading.attributes)) {
+      if (attribute.name !== "class") paragraph.setAttribute(attribute.name, attribute.value);
+    }
+    while (heading.firstChild) paragraph.appendChild(heading.firstChild);
+    appendStyle(
+      paragraph,
+      "font-size:12px;font-weight:bold;text-transform:uppercase;letter-spacing:.08em;color:#000;margin:16px 0 8px"
+    );
+    heading.replaceWith(paragraph);
+  });
+
+  const explicitStyle = (value: string | null): string | null => {
+    if (!value) return null;
+    if (value === "triangle") return '"▲  "';
+    if (
+      value === "disc" ||
+      value === "circle" ||
+      value === "square" ||
+      value === "square-hollow" ||
+      value === "dash" ||
+      value === "arrow" ||
+      value === "diamond"
+    ) {
+      return cssListStyle(value as BulletShape);
+    }
+    return null;
+  };
+  const hierarchy = [settings.organBullet, settings.findingBullet, settings.subpointBullet];
+  const walkList = (list: Element, depth: number) => {
+    const listType =
+      list.tagName === "OL"
+        ? "decimal"
+        : explicitStyle(list.getAttribute("data-list-style")) ||
+          cssListStyle(hierarchy[depth % hierarchy.length]);
+    appendStyle(
+      list,
+      `margin:.25em 0;padding-left:1.6em;list-style-position:outside;list-style-type:${listType}`
+    );
+    const items = Array.from(list.children).filter((child) => child.tagName === "LI");
+    items.forEach((item) => {
+      appendStyle(item, "margin:.25em 0");
+      Array.from(item.children)
+        .filter((child) => child.tagName === "UL" || child.tagName === "OL")
+        .forEach((nested) => walkList(nested, depth + 1));
+    });
+  };
+  Array.from(root.children)
+    .filter((child) => child.tagName === "UL" || child.tagName === "OL")
+    .forEach((list) => walkList(list, 0));
+
+  return root.innerHTML;
+}
+
+function cssListStyle(shape: BulletShape): string {
+  if (shape === "disc" || shape === "circle" || shape === "square") return shape;
+  return `"${bulletGlyph(shape).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}  "`;
+}
+
+function editorDocumentStyles(settings: ReportSettings): string {
+  const level0 = cssListStyle(settings.organBullet);
+  const level1 = cssListStyle(settings.findingBullet);
+  const level2 = cssListStyle(settings.subpointBullet);
+  return `
+    .rd-export{margin-top:14px}
+    .rd-export p{margin:.25em 0}
+    .rd-export ul,.rd-export ol{margin:.25em 0;padding-left:1.6em}
+    .rd-export ul{list-style-type:disc}
+    .rd-export ol{list-style-type:decimal}
+    .rd-export ul ul{list-style-type:circle}
+    .rd-export ul ul ul{list-style-type:square}
+    .rd-export>ul:not([data-list-style]){list-style-type:${level0}}
+    .rd-export>ul li>ul:not([data-list-style]){list-style-type:${level1}}
+    .rd-export>ul li>ul:not([data-list-style]) li>ul:not([data-list-style]){list-style-type:${level2}}
+    .rd-export ul[data-list-style="disc"]{list-style-type:disc}
+    .rd-export ul[data-list-style="circle"]{list-style-type:circle}
+    .rd-export ul[data-list-style="square"]{list-style-type:square}
+    .rd-export ul[data-list-style="square-hollow"]{list-style-type:"▫  "}
+    .rd-export ul[data-list-style="triangle"]{list-style-type:"▲  "}
+    .rd-export ul[data-list-style="dash"]{list-style-type:"–  "}
+    .rd-export ul[data-list-style="arrow"]{list-style-type:"→  "}
+    .rd-export ul[data-list-style="diamond"]{list-style-type:"◆  "}
+    .rd-export .text-box{${BOX_INLINE_STYLE}}
+    .rd-export .text-box>*{text-indent:0;margin-left:0;margin-right:0}
+    .rd-export img{max-width:100%;height:auto}
+  `;
 }
 
 export function reportToPlainText(
@@ -291,7 +423,18 @@ export function reportToPlainText(
         }
         for (const sp of f.subpoints || []) {
           const t = htmlToText(sp.text);
-          if (t) lines.push(`        ${subG}   ${t}`);
+          if (!t) continue;
+          const level = clampLevel(sp.level);
+          const glyph =
+            level === 0
+              ? subG
+              : bulletGlyph(
+                  subpointShapeAtLevel(
+                    [settings.organBullet, settings.findingBullet, settings.subpointBullet],
+                    level
+                  )
+                );
+          lines.push(`${" ".repeat(8 + level * 4)}${glyph}   ${t}`);
         }
       });
     }

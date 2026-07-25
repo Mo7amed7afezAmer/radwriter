@@ -42,6 +42,7 @@ COPY prisma ./prisma
 RUN chown -R node:node /app
 USER node
 EXPOSE 4000
-# prisma/seed.ts lives outside src/, so the entrypoint compiles to dist/src/main.js.
-# CMD ["node", "dist/src/main.js"]
-CMD ["sh", "-c", "npx prisma migrate deploy && node dist/prisma/seed.js && node dist/src/main.js"]
+# Database initialization is a deliberate, one-time deployment job. Never
+# seed a runtime container: that would make a missing environment variable
+# recreate a privileged account during a rollout.
+CMD ["sh", "-c", "npx prisma migrate deploy && node dist/src/main.js"]

@@ -14,9 +14,10 @@ import { ReportsModule } from "./reports/reports.module";
 import { TemplatesModule } from "./templates/templates.module";
 import { PatientsModule } from "./patients/patients.module";
 import { IntegrationsModule } from "./integrations/integrations.module";
-import { JwtAuthGuard, PermissionsGuard } from "./common/guards";
+import { JwtAuthGuard, PasswordChangeGuard, PermissionsGuard } from "./common/guards";
 import { UsageModule } from "./usage/usage.module";
 import { HealthController } from "./health/health.controller";
+import { BillingModule } from "./billing/billing.module";
 
 @Module({
   imports: [
@@ -45,12 +46,14 @@ import { HealthController } from "./health/health.controller";
     TemplatesModule,
     PatientsModule,
     IntegrationsModule,
+    BillingModule,
     UsageModule,
   ],
   controllers: [HealthController],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: PasswordChangeGuard },
     { provide: APP_GUARD, useClass: PermissionsGuard },
   ],
 })

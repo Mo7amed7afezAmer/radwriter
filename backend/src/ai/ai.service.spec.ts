@@ -1,4 +1,4 @@
-import { ServiceUnavailableException } from "@nestjs/common";
+import { ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { AiService } from "./ai.service";
 import { GeminiService } from "./gemini.service";
@@ -23,6 +23,7 @@ function makeService(opts: { hasKey: boolean; gemini?: Partial<GeminiService> })
     hasKey: () => opts.hasKey,
     transcribe: jest.fn(),
     structure: jest.fn(),
+    structureDocument: jest.fn(),
     ...opts.gemini,
   } as unknown as GeminiService;
   return { svc: new AiService(config, prisma, gemini), prisma, gemini };
@@ -95,5 +96,74 @@ describe("AiService — no fake fallback", () => {
     } as any);
     const passed = (gemini.structure as jest.Mock).mock.calls[0][2];
     expect(passed[0]).toMatchObject({ id: "s1", kind: "findings", grouped: true, findings: [], subpoints: [] });
+  });
+
+  it("sanitizes and forwards the complete document tree without derived section mapping", async () => {
+    const { svc, gemini } = makeService({ hasKey: true });
+    (gemini.structureDocument as jest.Mock).mockResolvedValue([]);
+    const document = {
+      type: "doc",
+      children: [
+        {
+          id: "h1",
+          type: "heading",
+          attrs: { level: 2, unsafe: "drop-me" },
+          children: [{ type: "text", text: "FINDINGS", hostile: "drop-me" }],
+        },
+        { id: "p1", type: "paragraph", children: [{ type: "text", text: "Clear lungs." }] },
+      ],
+    };
+
+    await svc.structureDocument({ transcript: "nodule", mode: "CONCISE", document } as any);
+
+    expect((gemini.structureDocument as jest.Mock).mock.calls[0]).toEqual([
+      "nodule",
+      "concise",
+      {
+        type: "doc",
+        children: [
+          {
+            id: "h1",
+            type: "heading",
+            attrs: { level: 2 },
+            children: [{ type: "text", text: "FINDINGS" }],
+          },
+          { id: "p1", type: "paragraph", children: [{ type: "text", text: "Clear lungs." }] },
+        ],
+      },
+      "",
+    ]);
+  });
+
+  it("trims and forwards text structuring instructions only to structuring", async () => {
+    const { svc, gemini } = makeService({ hasKey: true });
+    (gemini.structureDocument as jest.Mock).mockResolvedValue([]);
+
+    await svc.structureDocument({
+      transcript: "nodule",
+      mode: "CONCISE",
+      document: { type: "doc", children: [] },
+      structuringInstructions: "  Put measurements after the finding.  ",
+    } as any);
+
+    expect((gemini.structureDocument as jest.Mock).mock.calls[0][3]).toBe(
+      "Put measurements after the finding."
+    );
+  });
+
+  it("rejects an unrequested protected clinical change in a selected-text edit", async () => {
+    const { svc } = makeService({
+      hasKey: true,
+      gemini: { editSelection: jest.fn().mockResolvedValue("A 3 cm left renal lesion.") as any },
+    });
+    await expect(
+      svc.editSelection(
+        {
+          selectedText: "A 2 cm right renal lesion.",
+          instruction: "Make this more concise.",
+          action: "concise",
+        } as any
+      )
+    ).rejects.toThrow(UnprocessableEntityException);
   });
 });

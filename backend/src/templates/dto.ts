@@ -1,38 +1,43 @@
 import { Type } from "class-transformer";
 import {
   IsArray,
+  ArrayMaxSize,
   IsBoolean,
   IsIn,
+  IsInt,
+  IsObject,
   IsOptional,
   IsString,
+  MaxLength,
   MinLength,
+  Min,
   ValidateNested,
 } from "class-validator";
 
 export class TemplateFindingInput {
-  @IsString()
+  @IsString() @MaxLength(191)
   region: string; // '' = headingless / flat
 
-  @IsString()
+  @IsString() @MaxLength(20_000)
   normalText: string;
 
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
+  @IsArray() @ArrayMaxSize(100)
+  @IsString({ each: true }) @MaxLength(2_000, { each: true })
   subpoints?: string[];
 
   // nested finding rows from AI template analysis (builder-only, stored as JSON)
   @IsOptional()
-  @IsArray()
+  @IsArray() @ArrayMaxSize(100)
   children?: unknown[];
 }
 
 export class TemplateSectionInput {
   @IsOptional()
-  @IsString()
+  @IsString() @MaxLength(120)
   id?: string;
 
-  @IsString()
+  @IsString() @MaxLength(64)
   @MinLength(1)
   name: string;
 
@@ -44,11 +49,11 @@ export class TemplateSectionInput {
   grouped?: boolean;
 
   @IsOptional()
-  @IsString()
+  @IsString() @MaxLength(100_000)
   defaultProse?: string;
 
   @IsOptional()
-  @IsString()
+  @IsString() @MaxLength(100_000)
   normalImpression?: string;
 
   @IsOptional()
@@ -56,7 +61,7 @@ export class TemplateSectionInput {
   isConclusion?: boolean;
 
   @IsOptional()
-  @IsString()
+  @IsString() @MaxLength(20_000)
   bulletStyle?: string;
 
   @IsOptional()
@@ -67,32 +72,48 @@ export class TemplateSectionInput {
 }
 
 export class SaveTemplateDto {
-  @IsString()
+  @IsString() @MaxLength(20_000)
   @MinLength(1)
   name: string;
 
-  @IsString()
+  @IsString() @MaxLength(64)
   modality: string;
 
   @IsString()
   bodyPart: string;
 
-  @IsArray()
+  @IsOptional()
+  @IsString() @MaxLength(20_000)
+  description?: string;
+
+  @IsOptional()
+  @IsInt() @Min(1)
+  version?: number;
+
+  @IsOptional()
+  @IsObject()
+  document?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsObject()
+  editorSettings?: Record<string, unknown>;
+
+  @IsArray() @ArrayMaxSize(100)
   @ValidateNested({ each: true })
   @Type(() => TemplateSectionInput)
   sections: TemplateSectionInput[];
 }
 
 export class ExtractDto {
-  @IsString()
+  @IsString() @MaxLength(21_000_000)
   fileBase64: string;
 
   @IsOptional()
-  @IsString()
+  @IsString() @MaxLength(191)
   filename?: string;
 }
 
 export class AnalyzeDto {
-  @IsString()
+  @IsString() @MaxLength(100_000)
   text: string;
 }

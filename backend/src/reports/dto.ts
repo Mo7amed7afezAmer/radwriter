@@ -1,7 +1,9 @@
 import {
   IsArray,
   IsBoolean,
+  IsEnum,
   IsInt,
+  Min,
   IsOptional,
   IsString,
   MaxLength,
@@ -14,23 +16,23 @@ export class CreateReportDto {
   @IsString() @MaxLength(191) studyDescription: string;
   @IsString() @MaxLength(64) modality: string;
   @IsString() @MaxLength(64) bodyPart: string;
-  @IsString() clinicalInfo: string;
+  @IsString() @MaxLength(20_000) clinicalInfo: string;
   @IsOptional() @IsString() @MaxLength(64) patientId?: string;
   @IsOptional() @IsString() @MaxLength(64) templateId?: string;
 }
 
 export class UpdateReportDto {
-  @IsOptional() @IsString() clinicalInfo?: string;
+  @IsOptional() @IsString() @MaxLength(20_000) clinicalInfo?: string;
   @IsOptional() @IsString() @MaxLength(64) patientId?: string;
 }
 
 export class SectionInput {
-  @IsString() sectionId: string;
+  @IsString() @MaxLength(191) sectionId: string;
   @IsString() @MaxLength(191) name: string;
-  @IsString() kind: "PROSE" | "FINDINGS";
+  @IsEnum(["PROSE", "FINDINGS"]) kind: "PROSE" | "FINDINGS";
   @IsBoolean() grouped: boolean;
-  @IsInt() orderIndex: number;
-  @IsOptional() @IsString() html?: string;
+  @IsInt() @Min(0) orderIndex: number;
+  @IsOptional() @IsString() @MaxLength(100_000) html?: string;
 }
 
 export class SetSectionsDto {
@@ -39,15 +41,18 @@ export class SetSectionsDto {
 }
 
 export class ItemInput {
-  @IsString() sectionId: string;
+  @IsString() @MaxLength(191) sectionId: string;
   @IsString() @MaxLength(191) region: string;
-  @IsString() text: string;
-  @IsString() impressionLine: string;
+  @IsString() @MaxLength(20_000) text: string;
+  @IsString() @MaxLength(20_000) impressionLine: string;
   @IsBoolean() abnormal: boolean;
   @IsOptional() @IsString() @MaxLength(64) score?: string;
-  @IsOptional() images?: { id: string; src: string }[];
-  @IsOptional() subpoints?: { id: string; text: string }[];
-  @IsInt() orderIndex: number;
+  @IsOptional() @IsArray() @ArrayMaxSize(10) images?: { id: string; src: string }[];
+  // `level` is the 0-based multilevel-list depth; absent = depth 0, which is
+  // every report written before nesting existed. Stored verbatim in the
+  // subpoints Json column — no migration, and old rows keep loading.
+  @IsOptional() @IsArray() @ArrayMaxSize(100) subpoints?: { id: string; text: string; level?: number }[];
+  @IsInt() @Min(0) orderIndex: number;
 }
 
 export class SetItemsDto {
@@ -58,13 +63,21 @@ export class SetItemsDto {
 // One-shot autosave payload: clinicalInfo + sections + items land in a single
 // transaction, so a slow save can never interleave half-applied with another.
 export class SetContentDto {
-  @IsOptional() @IsString() clinicalInfo?: string;
+  @IsOptional() @IsString() @MaxLength(20_000) clinicalInfo?: string;
+
+  // Optimistic concurrency control: saves from an old browser tab cannot
+  // silently overwrite a newer report revision.
+  @IsInt() @Min(0) expectedRevision: number;
 
   @IsArray() @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => SectionInput)
   sections: SectionInput[];
 
   @IsArray() @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => ItemInput)
   items: ItemInput[];
+}
+
+export class SignReportDto {
+  @IsInt() @Min(0) expectedRevision: number;
 }
 
 export class ListReportsQueryDto {

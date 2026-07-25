@@ -7,6 +7,7 @@ import {
 import { Reflector } from "@nestjs/core";
 import { AuthGuard } from "@nestjs/passport";
 import { IS_PUBLIC_KEY, PERMISSIONS_KEY, JwtUser } from "./decorators";
+import { ALLOW_PASSWORD_CHANGE_KEY } from "./decorators";
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard("jwt") {
@@ -38,6 +39,30 @@ export class PermissionsGuard implements CanActivate {
     const perms = user.permissions || [];
     const ok = required.every((req) => hasPermission(perms, req));
     if (!ok) throw new ForbiddenException("Insufficient permissions");
+    return true;
+  }
+}
+
+// Must run after JwtAuthGuard.  A user who has been issued a temporary
+// password cannot bypass the UI by calling reporting or admin APIs directly.
+@Injectable()
+export class PasswordChangeGuard implements CanActivate {
+  constructor(private reflector: Reflector) {}
+
+  canActivate(context: ExecutionContext): boolean {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic) return true;
+    const allowed = this.reflector.getAllAndOverride<boolean>(ALLOW_PASSWORD_CHANGE_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    const user: JwtUser | undefined = context.switchToHttp().getRequest().user;
+    if (user?.mustChangePassword && !allowed) {
+      throw new ForbiddenException("Password change required before using this account");
+    }
     return true;
   }
 }

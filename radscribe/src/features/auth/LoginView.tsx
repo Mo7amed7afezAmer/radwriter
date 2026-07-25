@@ -6,10 +6,6 @@ import { useAuthStore } from "@/store/authStore";
 import { ApiError } from "@/lib/api/client";
 import type { AccountType } from "@/types";
 
-// Convenience prefill for local development only — production builds show
-// empty fields.
-const DEV = process.env.NODE_ENV === "development";
-
 const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
 const GSI_SRC = "https://accounts.google.com/gsi/client";
 
@@ -52,8 +48,8 @@ export default function LoginView() {
   const [accountType, setAccountType] = useState<AccountType>("INDIVIDUAL");
   const [name, setName] = useState("");
   const [organizationName, setOrganizationName] = useState("");
-  const [email, setEmail] = useState(DEV ? "admin@radscribe.local" : "");
-  const [password, setPassword] = useState(DEV ? "Admin123!" : "");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -355,7 +351,7 @@ export default function LoginView() {
         )}
 
         <div className="mt-4 flex items-center justify-center gap-1.5 text-[11px]" style={{ color: "var(--text-subtle)" }}>
-          <ShieldCheck size={13} /> HIPAA-oriented · tokens stored locally
+          <ShieldCheck size={13} /> HttpOnly session cookie · access token kept in memory
         </div>
       </form>
     </div>

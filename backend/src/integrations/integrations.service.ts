@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { PrismaService } from "../prisma/prisma.service";
 import {
@@ -8,7 +8,6 @@ import {
   maskSecrets,
   SECRET_MASK,
 } from "../common/crypto";
-import { getAdapter } from "./adapters";
 import { hasPermission } from "../common/guards";
 import { JwtUser } from "../common/decorators";
 import { AuditService } from "../common/audit.service";
@@ -29,9 +28,13 @@ export class IntegrationsService {
     return this.config.get<string>("credentialsKey") || "dev-credentials-key";
   }
 
-  // Admins manage every integration; radiologists only their own.
+  // Admins manage every integration in their organization; other users can
+  // only see integrations they created.
   private ownerFilter(user: JwtUser) {
-    return hasPermission(user.permissions, "manage:integrations") ? {} : { ownerId: user.id };
+    return {
+      organizationId: user.organizationId,
+      ...(hasPermission(user.permissions, "manage:integrations") ? {} : { ownerId: user.id }),
+    };
   }
 
   // Config values arrive as unknown JSON — coerce to bounded strings so nothing
@@ -88,6 +91,7 @@ export class IntegrationsService {
     const row = await this.prisma.integration.create({
       data: {
         ownerId: user.id,
+        organizationId: user.organizationId,
         type: dto.type,
         name: dto.name,
         status: "DISCONNECTED",
@@ -142,16 +146,13 @@ export class IntegrationsService {
   }
 
   async test(user: JwtUser, id: string) {
-    const row = await this.findOwned(id, user);
-    const secrets = row.credentialsEnc
-      ? decryptJson<Record<string, string>>(row.credentialsEnc, this.key)
-      : {};
-    const adapter = getAdapter(row.type, { ...(row.config as any), ...(secrets || {}) });
-    const ok = await adapter.test();
+    await this.findOwned(id, user);
     await this.prisma.integration.update({
       where: { id },
-      data: { status: ok ? "CONNECTED" : "ERROR", lastSyncAt: new Date() },
+      data: { status: "ERROR", lastSyncAt: new Date() },
     });
-    return { ok };
+    throw new ServiceUnavailableException(
+      "No validated integration adapter is configured for this deployment"
+    );
   }
 }

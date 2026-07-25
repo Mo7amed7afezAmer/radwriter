@@ -5,6 +5,7 @@ type Theme = "light" | "dark";
 // on mic stop; "review" = the transcript collects in an editable box and is only
 // structured + inserted when the radiologist clicks Apply.
 export type DictationWorkflow = "instant" | "review";
+export type MicrophoneOwner = "report" | "selected-text";
 
 interface UiState {
   mounted: boolean;
@@ -18,6 +19,9 @@ interface UiState {
   // same mic state. Device-local (localStorage), not synced, since the pedal
   // is tied to this laptop.
   pttBindings: string[];
+  // A single physical microphone may serve two entry points. Ownership keeps
+  // selected-range dictation from racing caret/report dictation.
+  microphoneOwner: MicrophoneOwner | null;
   toast: string | null;
   _toastTimer: ReturnType<typeof setTimeout> | null;
 
@@ -30,6 +34,8 @@ interface UiState {
   closeSettings: () => void;
   addPttBinding: (key: string) => void;
   removePttBinding: (key: string) => void;
+  acquireMicrophone: (owner: MicrophoneOwner) => boolean;
+  releaseMicrophone: (owner: MicrophoneOwner) => void;
   notify: (msg: string) => void;
 }
 
@@ -50,6 +56,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   workflow: "instant",
   settingsOpen: false,
   pttBindings: DEFAULT_PTT,
+  microphoneOwner: null,
   toast: null,
   _toastTimer: null,
 
@@ -114,6 +121,16 @@ export const useUiStore = create<UiState>((set, get) => ({
     const next = get().pttBindings.filter((k) => k !== key);
     window.localStorage.setItem(PTT_KEY, JSON.stringify(next));
     set({ pttBindings: next });
+  },
+
+  acquireMicrophone: (owner) => {
+    if (get().microphoneOwner) return false;
+    set({ microphoneOwner: owner });
+    return true;
+  },
+
+  releaseMicrophone: (owner) => {
+    if (get().microphoneOwner === owner) set({ microphoneOwner: null });
   },
 
   notify: (msg) => {

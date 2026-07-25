@@ -2,10 +2,11 @@ import { Body, Controller, Delete, Get, Param, Patch, Post } from "@nestjs/commo
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { IntegrationsService } from "./integrations.service";
 import { CreateIntegrationDto, UpdateIntegrationDto } from "./dto";
-import { CurrentUser, JwtUser } from "../common/decorators";
+import { CurrentUser, JwtUser, RequirePermissions } from "../common/decorators";
 
 @ApiTags("integrations")
 @ApiBearerAuth()
+@RequirePermissions("manage:integrations")
 @Controller("integrations")
 export class IntegrationsController {
   constructor(private integrations: IntegrationsService) {}

@@ -9,6 +9,7 @@ import {
   Mic,
   Palette,
   CircleUserRound,
+  CreditCard,
   Search,
   Moon,
   Sun,
@@ -21,13 +22,15 @@ import { useAuthStore } from "@/store/authStore";
 import { BULLET_SHAPES } from "@/lib/bullets";
 import { cn } from "@/lib/utils";
 import type { DictationMode, BulletShape } from "@/types";
+import UsageCard from "@/components/billing/UsageCard";
 
 const FONTS = ["Georgia", "Times New Roman", "Calibri", "Arial", "Helvetica", "System"];
 const SIZES = [12, 13, 14, 15, 16, 18, 20];
 const MODES: DictationMode[] = ["verbatim", "concise"];
+const STRUCTURING_INSTRUCTIONS_MAX = 2_000;
 
 // ---- settings categories (the left sidebar) --------------------------------
-type CatId = "formatting" | "bullets" | "signature" | "dictation" | "appearance" | "account";
+type CatId = "formatting" | "bullets" | "signature" | "dictation" | "appearance" | "billing" | "account";
 
 interface Cat {
   id: CatId;
@@ -43,6 +46,7 @@ const CATEGORIES: Cat[] = [
   { id: "signature", label: "Signature", icon: PenLine, group: "Report", desc: "Your sign-off at the end of the extracted report." },
   { id: "dictation", label: "Dictation", icon: Mic, group: "Preferences", desc: "How dictated speech is structured into the report." },
   { id: "appearance", label: "Appearance", icon: Palette, group: "Preferences", desc: "Theme and visual preferences for the app." },
+  { id: "billing", label: "Billing & usage", icon: CreditCard, group: "Account", desc: "Your plan, report allowance and reset date." },
   { id: "account", label: "Account", icon: CircleUserRound, group: "Preferences", desc: "Your profile, security and team." },
 ];
 
@@ -316,6 +320,31 @@ export default function SettingsModal() {
                   <Row label="Default structuring mode" hint="Verbatim keeps your words; Concise uses standard phrasing">
                     {sel(settings.defaultMode, (v) => patchSettings({ defaultMode: v as DictationMode }), MODES.map((m) => ({ value: m, label: m[0].toUpperCase() + m.slice(1) })))}
                   </Row>
+                  <div className="px-4 py-4">
+                    <label
+                      htmlFor="text-structuring-instructions"
+                      className="text-[14px] font-medium"
+                      style={{ color: "var(--text)" }}
+                    >
+                      Text structuring instructions
+                    </label>
+                    <div className="mb-3 mt-0.5 text-[12px]" style={{ color: "var(--text-muted)" }}>
+                      Describe how generated report text should look. This affects structuring only, not transcription or other AI tools.
+                    </div>
+                    <textarea
+                      id="text-structuring-instructions"
+                      value={settings.structuringInstructions || ""}
+                      onChange={(e) => patchSettings({ structuringInstructions: e.target.value })}
+                      placeholder="Example: Use short complete sentences. Put measurements after the finding and avoid unnecessary adjectives."
+                      maxLength={STRUCTURING_INSTRUCTIONS_MAX}
+                      rows={5}
+                      className="w-full resize-y rounded-lg px-3 py-2.5 text-[13px] leading-relaxed outline-none"
+                      style={{ background: "var(--canvas)", color: "var(--text)" }}
+                    />
+                    <div className="mt-1 text-right text-[11px]" style={{ color: "var(--text-subtle)" }}>
+                      {(settings.structuringInstructions || "").length}/{STRUCTURING_INSTRUCTIONS_MAX}
+                    </div>
+                  </div>
                   <PttBindings />
                 </Card>
               )}
@@ -341,6 +370,15 @@ export default function SettingsModal() {
                     </div>
                   </Row>
                 </Card>
+              )}
+
+              {active === "billing" && (
+                <div className="space-y-3">
+                  <UsageCard />
+                  <Link href="/pricing" onClick={close} className="inline-flex rounded-lg px-3 py-2 text-[13px] font-semibold text-white" style={{ background: "var(--accent)" }}>
+                    View plans
+                  </Link>
+                </div>
               )}
 
               {active === "account" && (

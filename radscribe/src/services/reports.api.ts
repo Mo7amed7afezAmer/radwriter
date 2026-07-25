@@ -8,6 +8,8 @@ export interface CreateReportDto {
   modality: string;
   bodyPart: string;
   clinicalInfo: string;
+  patientId?: string;
+  templateId?: string;
 }
 
 export interface BackendSection {
@@ -27,11 +29,13 @@ export interface BackendItem {
   abnormal: boolean;
   score?: string;
   images?: { id: string; src: string }[];
-  subpoints?: { id: string; text: string }[];
+  // level = 0-based multilevel-list depth; omitted at depth 0
+  subpoints?: { id: string; text: string; level?: number }[];
   orderIndex: number;
 }
 
 export interface ReportContent {
+  expectedRevision: number;
   clinicalInfo?: string;
   sections: BackendSection[];
   items: BackendItem[];
@@ -39,17 +43,20 @@ export interface ReportContent {
 
 export const reportsApi = {
   create: (dto: CreateReportDto) =>
-    apiFetch<{ id: string }>("/reports", { method: "POST", body: dto }),
-  update: (id: string, dto: { clinicalInfo: string }) =>
+    apiFetch<{ id: string; revision: number }>("/reports", { method: "POST", body: dto }),
+  update: (id: string, dto: { clinicalInfo?: string; patientId?: string }) =>
     apiFetch<{ id: string }>(`/reports/${id}`, { method: "PATCH", body: dto }),
-  setSections: (id: string, sections: BackendSection[]) =>
-    apiFetch<void>(`/reports/${id}/sections`, { method: "PUT", body: { sections } }),
-  setItems: (id: string, items: BackendItem[]) =>
-    apiFetch<void>(`/reports/${id}/items`, { method: "PUT", body: { items } }),
   // one call, one transaction — the autosave path
   setContent: (id: string, content: ReportContent) =>
-    apiFetch<void>(`/reports/${id}/content`, { method: "PUT", body: content }),
-  sign: (id: string) => apiFetch<void>(`/reports/${id}/sign`, { method: "POST" }),
+    apiFetch<{ ok: true; revision: number }>(`/reports/${id}/content`, {
+      method: "PUT",
+      body: content,
+    }),
+  sign: (id: string, expectedRevision: number) =>
+    apiFetch<{ ok: true; revision: number }>(`/reports/${id}/sign`, {
+      method: "POST",
+      body: { expectedRevision },
+    }),
   get: (id: string) => apiFetch<any>(`/reports/${id}`),
   list: (opts: { take?: number; cursor?: string } = {}) => {
     const q = new URLSearchParams();

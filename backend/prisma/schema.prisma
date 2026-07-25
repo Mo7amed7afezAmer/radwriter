@@ -87,6 +87,53 @@ enum AccountType {
   ORGANIZATION
 }
 
+enum PlanCode {
+  FREE
+  PRO
+  ULTRA
+  ENTERPRISE
+}
+
+enum BillingCycle {
+  NONE
+  MONTHLY
+  YEARLY
+}
+
+enum UsageInterval {
+  MONTHLY
+  LIFETIME
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+}
+
+enum UsageEventType {
+  REPORT_CREDIT
+}
+
+enum UsageEventStatus {
+  RESERVED
+  CONSUMED
+}
+
+model Organization {
+  id        String   @id
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users        User[]
+  templates    Template[]
+  reports      Report[]
+  integrations Integration[]
+  patients     Patient[]
+  subscription Subscription?
+}
+
 model User {
   id                 String      @id @default(uuid())
   email              String      @unique
@@ -96,9 +143,15 @@ model User {
   googleId           String?     @unique
   accountType        AccountType @default(INDIVIDUAL)
   organizationName   String?
+  organizationId     String
+  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   active             Boolean     @default(true)
   mustChangePassword Boolean  @default(false)
+  authVersion        Int      @default(0)
   settings           Json? // per-user report settings + workflow, mirrored by the frontend
+  usageSubscriptionId String?
+  usageSubscription   Subscription? @relation("UsageSubscriptionMembers", fields: [usageSubscriptionId], references: [id], onDelete: SetNull)
+  ownedSubscription   Subscription? @relation("OwnedSubscription")
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -111,6 +164,122 @@ model User {
   notifications Notification[]
   reportEvents  ReportEvent[]
   patients      Patient[]
+  integrations  Integration[]
+  usageEvents   ReportUsageEvent[]
+  usageAdjustmentsMade UsageAdjustment[] @relation("UsageAdjustmentActor")
+
+  @@index([organizationId])
+  @@index([usageSubscriptionId])
+}
+
+// ---------------- Plans / subscriptions / report allowance ----------------
+model Plan {
+  id                 String        @id @default(uuid())
+  code               PlanCode      @unique
+  name               String
+  description        String?       @db.Text
+  monthlyPriceCents  Int?
+  yearlyPriceCents   Int?
+  currency           String        @default("USD")
+  defaultReportLimit Int?
+  usageInterval      UsageInterval @default(MONTHLY)
+  isEnterprise       Boolean       @default(false)
+  isActive           Boolean       @default(true)
+  features           Json?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  subscriptions        Subscription[] @relation("CurrentPlan")
+  pendingSubscriptions Subscription[] @relation("PendingPlan")
+}
+
+model Subscription {
+  id                       String             @id @default(uuid())
+  ownerUserId              String?            @unique
+  ownerOrganizationId      String?            @unique
+  planId                   String
+  status                   SubscriptionStatus @default(ACTIVE)
+  billingCycle             BillingCycle       @default(NONE)
+  currentPeriodStart       DateTime
+  currentPeriodEnd         DateTime?
+  usageAnchorAt            DateTime
+  customReportLimit        Int?
+  cancelAtPeriodEnd        Boolean            @default(false)
+  pendingPlanId            String?
+  pendingBillingCycle      BillingCycle?
+  pendingCustomReportLimit Int?
+  pendingChangeAt          DateTime?
+  provider                 String?
+  providerCustomerId       String?            @unique
+  providerSubscriptionId   String?            @unique
+  createdAt                DateTime            @default(now())
+  updatedAt                DateTime            @updatedAt
+
+  ownerUser         User?         @relation("OwnedSubscription", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization Organization? @relation(fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+  plan              Plan          @relation("CurrentPlan", fields: [planId], references: [id], onDelete: Restrict)
+  pendingPlan       Plan?         @relation("PendingPlan", fields: [pendingPlanId], references: [id], onDelete: Restrict)
+  members           User[]        @relation("UsageSubscriptionMembers")
+  usagePeriods      UsagePeriod[]
+  usageEvents       ReportUsageEvent[]
+
+  @@index([planId, status])
+}
+
+model UsagePeriod {
+  id              String   @id @default(uuid())
+  subscriptionId  String
+  periodStart     DateTime
+  periodEnd       DateTime?
+  baseReportLimit Int
+  reportsUsed     Int      @default(0)
+  bonusReports    Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  subscription Subscription       @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  usageEvents  ReportUsageEvent[]
+  adjustments  UsageAdjustment[]
+
+  @@unique([subscriptionId, periodStart])
+  @@index([subscriptionId, periodEnd])
+}
+
+model ReportUsageEvent {
+  id                   String           @id @default(uuid())
+  userId               String
+  reportId             String
+  subscriptionId       String
+  usagePeriodId        String
+  eventType            UsageEventType   @default(REPORT_CREDIT)
+  status               UsageEventStatus @default(RESERVED)
+  reservationExpiresAt DateTime?
+  consumedAt           DateTime?
+  createdAt            DateTime         @default(now())
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  report       Report       @relation(fields: [reportId], references: [id], onDelete: Restrict)
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  usagePeriod  UsagePeriod  @relation(fields: [usagePeriodId], references: [id], onDelete: Restrict)
+
+  @@unique([reportId, eventType])
+  @@index([usagePeriodId, status])
+  @@index([userId, createdAt])
+}
+
+model UsageAdjustment {
+  id                String   @id @default(uuid())
+  usagePeriodId     String
+  actorUserId       String
+  reportsUsedDelta  Int      @default(0)
+  bonusReportsDelta Int      @default(0)
+  reason            String   @db.VarChar(500)
+  createdAt         DateTime @default(now())
+
+  usagePeriod UsagePeriod @relation(fields: [usagePeriodId], references: [id], onDelete: Restrict)
+  actor       User        @relation("UsageAdjustmentActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([usagePeriodId, createdAt])
 }
 
 model Role {
@@ -170,14 +339,22 @@ model RefreshToken {
 model Template {
   id        String            @id @default(uuid())
   slug      String?           @unique
-  name      String
-  modality  String
-  bodyPart  String
-  ownerId   String?
-  owner     User?             @relation(fields: [ownerId], references: [id])
+    name      String
+    modality  String
+    bodyPart  String
+    description String?           @db.Text
+    version     Int               @default(1)
+    document    Json?
+    editorSettings Json?
+    ownerId   String?
+  owner     User?             @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
   sections  TemplateSection[]
+
+  @@index([organizationId])
 }
 
 model TemplateSection {
@@ -214,6 +391,7 @@ model TemplateFinding {
 model Report {
   id               String          @id @default(uuid())
   ownerId          String
+  organizationId   String
   patientId        String?
   templateId       String?
   studyDescription String
@@ -221,17 +399,22 @@ model Report {
   bodyPart         String
   clinicalInfo     String          @db.Text // required, set in code (no literal default)
   status           ReportStatus    @default(DRAFT)
+  revision         Int             @default(0)
+  usageCountedAt   DateTime?
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
   // Restrict: signed medical reports are a retention obligation — deleting a
   // user must fail loudly while their reports exist (deactivate instead).
   owner            User            @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  organization     Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   patient          Patient?        @relation(fields: [patientId], references: [id])
   sections         ReportSection[]
   items            ReportItem[]
   versions         ReportVersion[]
+  usageEvents      ReportUsageEvent[]
 
-  @@index([ownerId])
+  @@index([ownerId, updatedAt])
+  @@index([organizationId, updatedAt])
 }
 
 model ReportSection {
@@ -270,6 +453,7 @@ model ReportVersion {
   reportId  String
   status    ReportStatus
   snapshot  Json
+  signedById String?
   createdAt DateTime     @default(now())
   report    Report       @relation(fields: [reportId], references: [id], onDelete: Cascade)
 
@@ -297,9 +481,15 @@ model AiUsage {
   promptTokens Int        @default(0)
   outputTokens Int        @default(0)
   latencyMs    Int        @default(0)
+  reportId     String?
+  provider     String?
+  audioDurationMs Int?
+  estimatedCostMicros BigInt?
+  currency     String?    @default("USD")
   createdAt    DateTime   @default(now())
 
   @@index([userId])
+  @@index([reportId])
 }
 
 // Finish-action events (Copy / Extract / Send) powering the Analytics page.
@@ -348,7 +538,10 @@ model Notification {
 // ---------------- Integrations ----------------
 model Integration {
   id             String            @id @default(uuid())
-  ownerId        String?
+  ownerId        String
+  owner          User              @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   type           IntegrationType
   name           String
   status         IntegrationStatus @default(DISCONNECTED)
@@ -358,6 +551,8 @@ model Integration {
   lastSyncAt     DateTime?
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
+
+  @@index([organizationId])
 }
 
 // ---------------- Patients ----------------
@@ -366,6 +561,7 @@ model Integration {
 model Patient {
   id               String        @id @default(uuid())
   ownerId          String
+  organizationId   String
   mrn              String
   name             String
   dob              String?
@@ -377,7 +573,13 @@ model Patient {
   source           PatientSource @default(LOCAL)
   createdAt        DateTime      @default(now())
   owner            User          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  organization     Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   reports          Report[]
 
   @@index([ownerId])
+  @@index([organizationId, createdAt])
+  // Existing clinical data can contain legacy duplicate MRNs that must be
+  // reconciled by an operator, not silently mutated by a schema migration.
+  // New creates are checked in PatientsService before insertion.
+  @@index([organizationId, mrn])
 }

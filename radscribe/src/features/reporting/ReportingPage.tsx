@@ -1,15 +1,12 @@
 "use client";
 
-import { useEffect } from "react";
 import ReportingWorkspace from "./ReportingWorkspace";
 import { useReportSync } from "@/hooks/useReportSync";
-import { useReportStore } from "@/store/reportStore";
 
 export default function ReportingPage() {
-  const hydrateSettings = useReportStore((s) => s.hydrateSettings);
-  useEffect(() => {
-    hydrateSettings();
-  }, [hydrateSettings]);
+  // AppShell hydrates account settings once on authentication. Rehydrating
+  // again every time the workspace route mounts would overwrite the font,
+  // spacing and bullet settings intentionally loaded from a template.
   useReportSync();
   return <ReportingWorkspace />;
 }

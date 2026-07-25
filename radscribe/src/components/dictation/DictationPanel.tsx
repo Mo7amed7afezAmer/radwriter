@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { Check, Keyboard, CornerDownRight, Plus } from "lucide-react";
 import MicrophoneButton, { type MicPhase } from "./MicrophoneButton";
 import AudioWave from "./AudioWave";
@@ -10,9 +11,15 @@ import { startRecording, type Recording } from "@/utils/audio";
 import { aiApi } from "@/services/ai.api";
 import { useReportStore } from "@/store/reportStore";
 import { useUiStore, type DictationWorkflow } from "@/store/uiStore";
-import { NetworkError } from "@/lib/api/client";
+import { ApiError, NetworkError } from "@/lib/api/client";
 import { htmlToText } from "@/lib/utils";
 import type { DictationMode } from "@/types";
+import UsageCard from "@/components/billing/UsageCard";
+import { useSubscriptionStore } from "@/store/subscriptionStore";
+import {
+  applyLiveDocumentEdits,
+  getLiveDocumentTree,
+} from "@/components/report-editor/document-ai-bridge";
 
 const STYLE_MODES: { id: DictationMode; label: string; desc: string }[] = [
   { id: "verbatim", label: "Verbatim", desc: "Keep my words — fix grammar & punctuation only" },
@@ -60,12 +67,17 @@ function Segmented<T extends string>({
 export default function DictationPanel() {
   const mode = useReportStore((s) => s.mode);
   const setMode = useReportStore((s) => s.setMode);
-  const insertStructured = useReportStore((s) => s.insertStructured);
   const newReport = useReportStore((s) => s.newReport);
+  const activeReportId = useReportStore((s) => s.activeReportId);
+  const structuringInstructions = useReportStore(
+    (s) => s.settings.structuringInstructions || ""
+  );
 
   const workflow = useUiStore((s) => s.workflow);
   const setWorkflow = useUiStore((s) => s.setWorkflow);
   const notify = useUiStore((s) => s.notify);
+  const acquireMicrophone = useUiStore((s) => s.acquireMicrophone);
+  const releaseMicrophone = useUiStore((s) => s.releaseMicrophone);
 
   const [phase, setPhase] = useState<MicPhase>("idle");
   const [transcript, setTranscript] = useState("");
@@ -76,6 +88,8 @@ export default function DictationPanel() {
   // Review workflow: dictated takes collect here (editable) until Apply.
   const [reviewText, setReviewText] = useState("");
   const [applying, setApplying] = useState(false);
+  const [limitReached, setLimitReached] = useState(false);
+  const usage = useSubscriptionStore((s) => s.subscription?.usage);
   const recRef = useRef<Recording | null>(null);
   // Latest phase, readable synchronously from the push-to-talk callbacks.
   const phaseRef = useRef<MicPhase>(phase);
@@ -86,27 +100,52 @@ export default function DictationPanel() {
   const sessionRef = useRef(0);
 
   const runStructure = async (text: string) => {
+    if (!activeReportId) {
+      notify("The report is still being prepared; try again shortly");
+      return false;
+    }
     setPhase("processing");
     try {
-      // sections read at call time (not subscribed) so the panel doesn't
-      // re-render on every report edit
-      const results = await aiApi.structure(text, mode, useReportStore.getState().sections);
+      // Snapshot the canonical editor tree immediately before the call. This is
+      // the full report, in order, with stable block-node ids.
+      const document = getLiveDocumentTree();
+      if (!document) {
+        notify("Report editor is not ready");
+        setPhase("idle");
+        return false;
+      }
+      const results = await aiApi.structureDocument(
+        text,
+        mode,
+        document,
+        activeReportId,
+        structuringInstructions
+      );
       if (!results.length) {
         notify("Nothing to structure");
         setPhase("idle");
         return false;
       }
-      insertStructured(results);
-      const region =
-        results.find((r) => r.kind === "findings" && r.region)?.region ||
-        results.find((r) => r.kind === "prose")?.sectionName ||
-        "report";
-      setLastRegion(region);
+      // Resolve the returned ids against the live transaction document. Missing
+      // or stale ids fail closed and can never fall back to a neighboring node.
+      const applied = applyLiveDocumentEdits(results);
+      if (!applied) {
+        notify("Could not place the dictation safely");
+        setPhase("idle");
+        return false;
+      }
+      setLastRegion("report");
       setResult(results.map((r) => `• ${htmlToText(r.text)}`).join("\n"));
       setPhase("done");
-      notify("Inserted into report");
+      notify(applied === 1 ? "Inserted into report" : `Inserted ${applied} updates into report`);
       return true;
     } catch (err) {
+      if (err instanceof ApiError && err.code === "REPORT_LIMIT_REACHED") {
+        setLimitReached(true);
+        notify(err.message);
+        setPhase("idle");
+        return false;
+      }
       notify(err instanceof Error ? `Structuring failed: ${err.message}` : "Structuring failed");
       setPhase("idle");
       return false;
@@ -119,11 +158,16 @@ export default function DictationPanel() {
   // in-flight "listening"/"processing" take blocks a new one.
   const startDictation = async () => {
     if (phaseRef.current === "listening" || phaseRef.current === "processing") return;
+    if (!acquireMicrophone("report")) {
+      notify("Microphone is in use for selected text editing");
+      return;
+    }
     const session = ++sessionRef.current;
     let rec: Recording;
     try {
       rec = await startRecording();
     } catch {
+      releaseMicrophone("report");
       notify("Microphone access denied");
       setPhase("idle");
       return;
@@ -131,6 +175,7 @@ export default function DictationPanel() {
     if (sessionRef.current !== session) {
       // stopped/cancelled while getUserMedia was resolving — throw the take away
       rec.cancel();
+      releaseMicrophone("report");
       return;
     }
     recRef.current = rec;
@@ -144,6 +189,7 @@ export default function DictationPanel() {
     if (phaseRef.current !== "listening") {
       // released before the recording spun up → discard the in-flight start
       sessionRef.current++;
+      releaseMicrophone("report");
       return;
     }
     const rec = recRef.current;
@@ -151,12 +197,13 @@ export default function DictationPanel() {
     setPhase("processing");
     try {
       const out = await rec?.stop();
+      releaseMicrophone("report");
       if (!out) {
         notify("No speech detected");
         setPhase("idle");
         return;
       }
-      const text = await aiApi.transcribe(out.base64, out.mimeType);
+      const text = await aiApi.transcribe(out.base64, out.mimeType, activeReportId || undefined);
       if (!text.trim()) {
         notify("No speech detected");
         setPhase("idle");
@@ -181,6 +228,8 @@ export default function DictationPanel() {
         setShowType(true);
       }
       setPhase("idle");
+    } finally {
+      releaseMicrophone("report");
     }
   };
 
@@ -189,6 +238,7 @@ export default function DictationPanel() {
     sessionRef.current++;
     recRef.current?.cancel();
     recRef.current = null;
+    releaseMicrophone("report");
     if (phaseRef.current === "listening") setPhase("idle");
   };
 
@@ -256,6 +306,17 @@ export default function DictationPanel() {
         </button>
       </div>
       <TemplateSelector />
+
+      {(limitReached || (usage && usage.limit > 0 && usage.used / usage.limit >= 0.9)) && (
+        <div className="mt-3">
+          <UsageCard compact />
+          {limitReached && (
+            <Link href="/pricing" className="mt-2 block text-center text-[12px] font-semibold" style={{ color: "var(--abnormal)" }}>
+              Report limit reached · View upgrade options
+            </Link>
+          )}
+        </div>
+      )}
 
       {/* Hero mic + status */}
       <div className="mt-14 flex flex-col items-center gap-4">

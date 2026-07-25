@@ -29,6 +29,10 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    environment:
+      # This compose file is the localhost development stack. The production
+      # deployment uses deploy/docker-compose.prod.yml and strict secrets.
+      NODE_ENV: development
     depends_on:
       mysql:
         condition: service_healthy
@@ -38,7 +42,6 @@ services:
       - "4000:4000"
     command: >
       sh -c "npx prisma migrate deploy &&
-             node dist/prisma/seed.js &&
              node dist/src/main.js"
 
 volumes:

@@ -20,8 +20,16 @@ const EMPTY: Omit<Patient, "id" | "source"> = {
 };
 
 export default function PatientsPage() {
-  const { patients, activePatientId, loading, loaded, loadWorklist, addPatient, selectPatient } =
-    usePatientStore();
+  const {
+    patients,
+    completedPatientIds,
+    activePatientId,
+    loading,
+    loaded,
+    loadWorklist,
+    addPatient,
+    selectPatient,
+  } = usePatientStore();
   const notify = useUiStore((s) => s.notify);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY);
@@ -45,6 +53,9 @@ export default function PatientsPage() {
     selectPatient(activePatientId === p.id ? null : p.id);
     notify(activePatientId === p.id ? "Patient cleared" : `Selected ${p.name}`);
   };
+
+  const queuePatients = patients.filter((patient) => !completedPatientIds.includes(patient.id));
+  const completedPatients = patients.filter((patient) => completedPatientIds.includes(patient.id));
 
   return (
     <PageContainer>
@@ -86,11 +97,11 @@ export default function PatientsPage() {
       <div className="overflow-hidden rounded-2xl m-6" style={{ background: "var(--canvas)", boxShadow: "var(--shadow-card)" }}>
         {loading ? (
           <div className="px-5 py-10 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>Loading worklist…</div>
-        ) : patients.length === 0 ? (
+        ) : queuePatients.length === 0 ? (
           <div className="px-5 py-12 text-center">
-            <p className="text-[14px] font-medium" style={{ color: "var(--text)" }}>No patients yet</p>
+            <p className="text-[14px] font-medium" style={{ color: "var(--text)" }}>No patients in the queue</p>
             <p className="mt-1 text-[13px]" style={{ color: "var(--text-muted)" }}>
-              Connect an integration to load the worklist, or add a patient manually.
+              Add a patient manually, or select from your connected worklist.
             </p>
           </div>
         ) : (
@@ -103,7 +114,7 @@ export default function PatientsPage() {
               </tr>
             </thead>
             <tbody>
-              {patients.map((p) => (
+              {queuePatients.map((p) => (
                 <tr key={p.id} className="border-t" style={{ borderColor: "var(--ring)", color: "var(--text)" }}>
                   <td className="px-4 py-3 font-medium">{p.name}</td>
                   <td className="px-4 py-3" style={{ color: "var(--text-muted)" }}>{p.mrn}</td>
@@ -134,6 +145,41 @@ export default function PatientsPage() {
           </table>
         )}
       </div>
+
+      {completedPatients.length > 0 && (
+        <div className="mx-6 mb-6 overflow-hidden rounded-2xl" style={{ background: "var(--canvas)", boxShadow: "var(--shadow-card)" }}>
+          <div className="border-b px-4 py-3" style={{ borderColor: "var(--ring)" }}>
+            <p className="text-[13px] font-semibold" style={{ color: "var(--text)" }}>Completed patients</p>
+            <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              Temporary for this signed-in session.
+            </p>
+          </div>
+          <table className="w-full text-left text-[13px]">
+            <thead>
+              <tr style={{ color: "var(--text-muted)" }}>
+                {["Patient", "MRN", "Study", "Modality", "Status"].map((h) => (
+                  <th key={h} className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wide">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {completedPatients.map((p) => (
+                <tr key={p.id} className="border-t" style={{ borderColor: "var(--ring)", color: "var(--text)" }}>
+                  <td className="px-4 py-3 font-medium">{p.name}</td>
+                  <td className="px-4 py-3" style={{ color: "var(--text-muted)" }}>{p.mrn}</td>
+                  <td className="px-4 py-3" style={{ color: "var(--text-muted)" }}>{p.studyDescription || "—"}</td>
+                  <td className="px-4 py-3" style={{ color: "var(--text-muted)" }}>{p.modality || "—"}</td>
+                  <td className="px-4 py-3">
+                    <span className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
+                      <Check size={12} /> Completed
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </PageContainer>
   );
 }

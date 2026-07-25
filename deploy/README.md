@@ -27,23 +27,27 @@ cp .env.production.example .env.production
 openssl rand -base64 48   # run per secret and paste into .env.production
 nano .env.production      # DOMAIN, MySQL passwords, JWT secrets,
                           # ADMIN_EMAIL + ADMIN_PASSWORD, CREDENTIALS_KEY,
-                          # GEMINI_API_KEY
+                          # optional GEMINI_API_KEY + AI_PHI_APPROVED
 ```
 
-Set **both** `ADMIN_EMAIL` and `ADMIN_PASSWORD`. If `ADMIN_PASSWORD` is left
-empty the seed creates the admin with the known dev default and forces a
-password change on first login — acceptable, but explicit is better.
+Set **both** `ADMIN_EMAIL` and `ADMIN_PASSWORD`; there is no fallback account
+or default password. Leave `ALLOW_REGISTRATION=false` unless a documented
+account-provisioning process permits self-registration. If AI is enabled, set
+`AI_PHI_APPROVED=true` only after the required provider/PHI approval.
 
 ## 3. Launch
 
 ```bash
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d mysql
+docker compose -f docker-compose.prod.yml --env-file .env.production --profile bootstrap run --rm bootstrap
 docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
 docker compose -f docker-compose.prod.yml ps          # all healthy?
 curl -fsS https://<domain>/api/health                 # {"status":"ok","db":"up"}
 ```
 
-First boot runs `prisma migrate deploy` and the idempotent seed (admin, roles,
-25 starter templates). Sign in, then create radiologist accounts from
+The one-time bootstrap job creates the administrator, roles, and starter
+templates. Normal API startups run migrations but never seed accounts. Sign in,
+then create radiologist accounts from
 **Account → Team** — each gets a temporary password and must rotate it on
 first login.
 
@@ -62,12 +66,13 @@ rsyncs the sources (never `.env*`), rebuilds, and shows health.
 ## 5. Backups & restore
 
 The `backup` sidecar writes `radscribe-<timestamp>.sql.gz` to the `backups`
-volume **nightly**, keeping 14 days.
+volume nightly, keeping 14 days. This is only a local safety copy: configure
+encrypted offsite replication and an alert for a missed backup before launch.
 
 ```bash
 # list backups
 docker compose -f docker-compose.prod.yml exec backup ls -lh /backups
-# copy one off the VPS (recommended: also rclone/scp offsite on a cron)
+# copy one off the VPS (required: automate encrypted offsite replication)
 docker cp "$(docker compose -f docker-compose.prod.yml ps -q backup)":/backups/<file> .
 # RESTORE into the running mysql (destructive — confirm the file first!)
 gunzip < radscribe-<ts>.sql.gz | docker compose -f docker-compose.prod.yml exec -T mysql \

@@ -20,11 +20,33 @@ async function bootstrap() {
     if (missing.length > 0) {
       throw new Error(`Refusing to start in production without: ${missing.join(", ")}`);
     }
+    const access = process.env.JWT_ACCESS_SECRET!;
+    const refresh = process.env.JWT_REFRESH_SECRET!;
+    const credentialKey = process.env.CREDENTIALS_KEY!;
+    const unsafeSecrets =
+      access.length < 32 ||
+      refresh.length < 32 ||
+      credentialKey.length < 32 ||
+      access === refresh ||
+      access === "dev-access-secret-change-me" ||
+      refresh === "dev-refresh-secret-change-me" ||
+      credentialKey === "dev-credentials-key-32-bytes-long!!";
+    if (unsafeSecrets) {
+      throw new Error("Refusing to start in production with weak, duplicate, or development secrets");
+    }
+    const origins = (process.env.CORS_ORIGIN || "").split(",").map((origin) => origin.trim());
+    if (!origins.length || origins.some((origin) => !origin.startsWith("https://"))) {
+      throw new Error("Production CORS_ORIGIN must contain explicit HTTPS origins");
+    }
+    if (process.env.GEMINI_API_KEY && process.env.AI_PHI_APPROVED !== "true") {
+      throw new Error("Set AI_PHI_APPROVED=true only after approving the AI provider for PHI");
+    }
   }
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     cors: false,
     bufferLogs: true,
+    bodyParser: false,
   });
 
   // Caddy is the single trusted hop in front of the API. Without this, every

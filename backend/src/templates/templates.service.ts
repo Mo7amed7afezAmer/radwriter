@@ -11,7 +11,6 @@ import * as mammoth from "mammoth";
 import { PrismaService } from "../prisma/prisma.service";
 import { GeminiService, RawTemplateSection } from "../ai/gemini.service";
 import { AuditService } from "../common/audit.service";
-import { hasPermission } from "../common/guards";
 import { JwtUser } from "../common/decorators";
 import { SaveTemplateDto, TemplateSectionInput } from "./dto";
 
@@ -23,7 +22,11 @@ function toClient(t: any) {
     name: t.name,
     modality: t.modality,
     bodyPart: t.bodyPart,
-    global: !t.ownerId,
+    description: t.description ?? undefined,
+    version: t.version ?? 1,
+    document: t.document ?? undefined,
+    editorSettings: t.editorSettings ?? undefined,
+    global: !t.ownerId && !t.organizationId,
     updatedAt: t.updatedAt,
     sections: (t.sections ?? []).map((s: any) => ({
       id: s.id,
@@ -100,7 +103,11 @@ export class TemplatesService {
     }
     try {
       const result = await mammoth.extractRawText({ buffer });
-      return { text: result.value || "" };
+      const text = result.value || "";
+      if (text.length > 1_000_000) {
+        throw new PayloadTooLargeException("Extracted document text is too large (max 1 MB)");
+      }
+      return { text };
     } catch (err) {
       this.logger.error(`docx extract failed: ${(err as Error).message}`);
       throw new BadRequestException("Could not read the document — is it a valid .docx?");
@@ -120,10 +127,17 @@ export class TemplatesService {
     }
   }
 
-  // Global starter templates (ownerId null) + the caller's own templates.
+  // Global starter templates plus templates owned by this user. Personal
+  // templates are intentionally not shared merely because users have the same
+  // organization; sharing requires a separate, reviewed workflow.
   async list(user: JwtUser) {
     const rows = await this.prisma.template.findMany({
-      where: { OR: [{ ownerId: null }, { ownerId: user.id }] },
+      where: {
+        OR: [
+          { ownerId: null, organizationId: null },
+          { ownerId: user.id, organizationId: user.organizationId },
+        ],
+      },
       include: INCLUDE_SECTIONS,
       orderBy: [{ ownerId: "asc" }, { updatedAt: "desc" }],
     });
@@ -141,7 +155,12 @@ export class TemplatesService {
         name: dto.name,
         modality: dto.modality,
         bodyPart: dto.bodyPart,
+        description: dto.description ?? null,
+        version: dto.version ?? 1,
+        document: dto.document as any,
+        editorSettings: dto.editorSettings as any,
         ownerId: user.id,
+        organizationId: user.organizationId,
         sections: { create: sectionCreateData(dto.sections) },
       },
       include: INCLUDE_SECTIONS,
@@ -161,6 +180,10 @@ export class TemplatesService {
           name: dto.name,
           modality: dto.modality,
           bodyPart: dto.bodyPart,
+          description: dto.description ?? null,
+          version: dto.version ?? 1,
+          document: dto.document as any,
+          editorSettings: dto.editorSettings as any,
           sections: { create: sectionCreateData(dto.sections) },
         },
         include: INCLUDE_SECTIONS,
@@ -178,18 +201,29 @@ export class TemplatesService {
   }
 
   private async findVisible(id: string, user: JwtUser) {
-    const t = await this.prisma.template.findUnique({ where: { id }, include: INCLUDE_SECTIONS });
-    if (!t || (t.ownerId && t.ownerId !== user.id && !hasPermission(user.permissions, "manage:templates")))
+    const t = await this.prisma.template.findFirst({
+      where: {
+        id,
+        OR: [
+          { ownerId: null, organizationId: null },
+          { ownerId: user.id, organizationId: user.organizationId },
+        ],
+      },
+      include: INCLUDE_SECTIONS,
+    });
+    if (!t)
       throw new NotFoundException("Template not found");
     return t;
   }
 
   private async assertEditable(id: string, user: JwtUser) {
-    const t = await this.prisma.template.findUnique({ where: { id } });
+    const t = await this.prisma.template.findFirst({
+      where: { id, organizationId: user.organizationId },
+    });
     if (!t) throw new NotFoundException("Template not found");
-    const admin = hasPermission(user.permissions, "manage:templates");
-    // global templates are admin-managed; personal templates only by their owner
-    if (t.ownerId ? t.ownerId !== user.id && !admin : !admin)
+    // Personal templates are only editable by their owner. Global starter
+    // templates live outside an organization and cannot be modified here.
+    if (t.ownerId !== user.id)
       throw new ForbiddenException("You cannot modify this template");
   }
 }

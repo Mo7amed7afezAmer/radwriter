@@ -24,25 +24,25 @@ export class UsersController {
   // ---- admin-only user management
   @Get()
   @RequirePermissions("manage:users")
-  list() {
-    return this.users.list();
+  list(@CurrentUser() user: JwtUser) {
+    return this.users.list(user);
   }
 
   @Post()
   @RequirePermissions("manage:users")
   create(@CurrentUser() user: JwtUser, @Body() dto: CreateUserDto) {
-    return this.users.create(dto, user.id);
+    return this.users.create(dto, user);
   }
 
   @Patch(":id")
   @RequirePermissions("manage:users")
   update(@CurrentUser() user: JwtUser, @Param("id") id: string, @Body() dto: UpdateUserDto) {
-    return this.users.update(id, dto, user.id);
+    return this.users.update(id, dto, user);
   }
 
   @Delete(":id")
   @RequirePermissions("manage:users")
   remove(@CurrentUser() user: JwtUser, @Param("id") id: string) {
-    return this.users.remove(id, user.id);
+    return this.users.remove(id, user);
   }
 }

@@ -20,7 +20,6 @@ import {
   LayoutTemplate,
   type LucideIcon,
 } from "lucide-react";
-import TemplateUpload from "@/components/templates/TemplateUpload";
 import { useReportStore } from "@/store/reportStore";
 import { useAuthStore } from "@/store/authStore";
 import { useUiStore } from "@/store/uiStore";
@@ -147,8 +146,6 @@ export default function TemplatesPage() {
     void hydrateTemplates();
   }, [hydrateTemplates]);
 
-  const [editing, setEditing] = useState<Template | null>(null);
-  const [creating, setCreating] = useState(false);
   const [favs, setFavs] = useState<string[]>([]);
   const [page, setPage] = useState(1);
 
@@ -212,11 +209,11 @@ export default function TemplatesPage() {
               </p>
             </div>
             <button
-              onClick={() => setCreating(true)}
+              onClick={() => router.push("/templates/new")}
               className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-4 text-[13px] font-medium text-white"
               style={{ background: "var(--accent)" }}
             >
-              <Plus size={16} /> New template
+              <Plus size={16} /> Create New Template
             </button>
           </div>
         </div>
@@ -296,6 +293,7 @@ export default function TemplatesPage() {
                         <StatChip
                           label={`${countImpressions(t)} Impression${countImpressions(t) === 1 ? "" : "s"}`}
                         />
+                        {(t.version ?? 1) > 1 && <StatChip label={`Version ${t.version}`} />}
                       </div>
 
                       {/* footer: updated + Edit / Delete / Open */}
@@ -306,7 +304,7 @@ export default function TemplatesPage() {
                         <span className="min-w-0 flex-1 truncate text-[11.5px]" style={{ color: "var(--text-subtle)" }}>
                           Updated {timeAgo(t.updatedAt)}
                         </span>
-                        <ActionBtn onClick={() => setEditing(t)} label="Edit" icon={Pencil} />
+                        <ActionBtn onClick={() => router.push(`/templates/${encodeURIComponent(t.id)}`)} label="Edit" icon={Pencil} />
                         {canDelete && (
                           <ActionBtn onClick={() => onDelete(t)} label="Delete" icon={Trash2} tone="danger" />
                         )}
@@ -367,15 +365,6 @@ export default function TemplatesPage() {
           </div>
         </div>
 
-        {(creating || editing) && (
-          <TemplateUpload
-            initial={editing}
-            onClose={() => {
-              setCreating(false);
-              setEditing(null);
-            }}
-          />
-        )}
       </div>
     </PageContainer>
   );

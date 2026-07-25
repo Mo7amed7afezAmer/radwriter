@@ -1,18 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   CircleUserRound,
   LogOut,
   ShieldCheck,
   KeyRound,
-  Wifi,
-  WifiOff,
   UserPlus,
   RotateCcw,
   Trash2,
   Ban,
   CheckCircle2,
+  CreditCard,
 } from "lucide-react";
 import PageContainer from "@/components/layout/PageContainer";
 import Header from "@/components/layout/Header";
@@ -23,7 +23,6 @@ import { ApiError } from "@/lib/api/client";
 
 export default function UsersView() {
   const user = useAuthStore((s) => s.user);
-  const offline = useAuthStore((s) => s.offline);
   const logout = useAuthStore((s) => s.logout);
   const isAdmin = user?.role === "ADMIN";
 
@@ -52,15 +51,18 @@ export default function UsersView() {
         <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Info icon={ShieldCheck} label="Role" value={user?.role || "RADIOLOGIST"} />
           <Info icon={KeyRound} label="Access" value={isAdmin ? "Full (manage users)" : "Reporting"} />
-          <Info
-            icon={offline ? WifiOff : Wifi}
-            label="Session"
-            value={offline ? "Offline (backend unreachable)" : "Server-backed"}
-          />
+          <Info icon={ShieldCheck} label="Session" value="Server-validated" />
         </div>
       </div>
 
       <ChangePasswordCard />
+
+      {isAdmin && (
+        <Link href="/admin/billing" className="flex items-center gap-3 rounded-2xl p-5" style={{ background: "var(--panel)", boxShadow: "var(--shadow-card)", color: "var(--text)" }}>
+          <CreditCard size={20} style={{ color: "var(--accent)" }} />
+          <span><span className="block text-[14px] font-semibold">Billing administration</span><span className="block text-[12px]" style={{ color: "var(--text-muted)" }}>Manage plans, report limits, credits, and usage events.</span></span>
+        </Link>
+      )}
 
       {isAdmin && <TeamCard selfId={user?.id} />}
     </PageContainer>

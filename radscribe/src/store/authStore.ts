@@ -4,9 +4,8 @@ import {
   setTokens,
   clearTokens,
   getAccessToken,
-  getRefreshToken,
   setAuthFailureHandler,
-  NetworkError,
+  tryRefresh,
 } from "@/lib/api/client";
 import type { AccountType, User } from "@/types";
 
@@ -23,7 +22,7 @@ export interface RegisterInput {
 interface AuthState {
   status: Status;
   user: User | null;
-  offline: boolean; // backend currently unreachable (session continues locally)
+  offline: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (input: RegisterInput) => Promise<void>;
   loginWithGoogle: (
@@ -35,30 +34,40 @@ interface AuthState {
   hydrate: () => Promise<void>;
 }
 
-// Cached snapshot of the signed-in user so an existing session survives a
-// backend blip across reloads (editing keeps working; AI features error).
-const USER_CACHE = "rs_user";
-
-function cacheUser(user: User | null) {
-  if (typeof window === "undefined") return;
-  if (user) window.localStorage.setItem(USER_CACHE, JSON.stringify(user));
-  else window.localStorage.removeItem(USER_CACHE);
+interface TokenUserResponse {
+  accessToken: string;
+  user: User;
 }
 
-function cachedUser(): User | null {
-  if (typeof window === "undefined") return null;
+function clearLocalSessionData() {
+  if (typeof window === "undefined") return;
   try {
-    const raw = window.localStorage.getItem(USER_CACHE);
-    return raw ? (JSON.parse(raw) as User) : null;
+    [
+      "rs_user",
+      "radscribe-local-patients",
+      "radscribe-integrations",
+      "rs_draft_report_id",
+    ].forEach((key) => window.localStorage.removeItem(key));
+    // Earlier releases cached templates, settings and activity by email. Clear
+    // all RadScribe browser data at sign-out so a shared workstation cannot
+    // expose one user's clinical context to the next user.
+    Object.keys(window.localStorage)
+      .filter((key) => /^(radscribe-|rs_draft_report_id)/.test(key))
+      .forEach((key) => window.localStorage.removeItem(key));
   } catch {
-    return null;
+    // Storage may be unavailable; credentials were still cleared from memory.
   }
 }
 
-interface TokenUserResponse {
-  accessToken: string;
-  refreshToken: string;
-  user: User;
+function removeLegacySensitiveCache() {
+  if (typeof window === "undefined") return;
+  try {
+    ["rs_user", "radscribe-local-patients", "radscribe-integrations"].forEach((key) =>
+      window.localStorage.removeItem(key)
+    );
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
@@ -73,8 +82,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       auth: false,
       body: { email, password },
     });
-    setTokens(data.accessToken, data.refreshToken);
-    cacheUser(data.user);
+    setTokens(data.accessToken);
+    removeLegacySensitiveCache();
     set({ status: "authenticated", user: data.user, offline: false });
   },
 
@@ -84,8 +93,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       auth: false,
       body: input,
     });
-    setTokens(data.accessToken, data.refreshToken);
-    cacheUser(data.user);
+    setTokens(data.accessToken);
+    removeLegacySensitiveCache();
     set({ status: "authenticated", user: data.user, offline: false });
   },
 
@@ -95,31 +104,21 @@ export const useAuthStore = create<AuthState>((set) => ({
       auth: false,
       body: { idToken, ...opts },
     });
-    setTokens(data.accessToken, data.refreshToken);
-    cacheUser(data.user);
+    setTokens(data.accessToken);
+    removeLegacySensitiveCache();
     set({ status: "authenticated", user: data.user, offline: false });
   },
 
   logout: async () => {
-    const refreshToken = getRefreshToken();
-    // revoke server-side; best-effort (still log out locally if unreachable)
-    if (refreshToken) {
-      try {
-        await apiFetch("/auth/logout", { method: "POST", auth: false, body: { refreshToken } });
-      } catch {
-        /* ignore */
-      }
+    // Revoke the HttpOnly refresh cookie server-side; still clear local state
+    // when the network is unavailable.
+    try {
+      await apiFetch("/auth/logout", { method: "POST", auth: false, body: {} });
+    } catch {
+      /* ignore */
     }
     clearTokens();
-    cacheUser(null);
-    // PHI hygiene on shared workstations: cached patient rows (names, MRNs)
-    // and the draft pointer must not outlive the session
-    try {
-      window.localStorage.removeItem("radscribe-local-patients");
-      window.localStorage.removeItem("rs_draft_report_id");
-    } catch {
-      /* storage unavailable */
-    }
+    clearLocalSessionData();
     set({ status: "unauthenticated", user: null, offline: false });
   },
 
@@ -128,9 +127,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       method: "POST",
       body: { currentPassword, newPassword },
     });
-    // server revoked all sessions and issued a fresh pair for this device
-    setTokens(data.accessToken, data.refreshToken);
-    cacheUser(data.user);
+    setTokens(data.accessToken);
+    removeLegacySensitiveCache();
     set({ user: data.user });
   },
 
@@ -139,31 +137,21 @@ export const useAuthStore = create<AuthState>((set) => ({
     // way to recover.
     setAuthFailureHandler(() => {
       clearTokens();
-      cacheUser(null);
+      clearLocalSessionData();
       set({ status: "unauthenticated", user: null, offline: false });
     });
 
-    const token = getAccessToken();
-    if (!token) {
+    if (!getAccessToken() && !(await tryRefresh())) {
       set({ status: "unauthenticated", user: null });
       return;
     }
     try {
       const user = await apiFetch<User>("/auth/me");
-      cacheUser(user);
+      removeLegacySensitiveCache();
       set({ status: "authenticated", user, offline: false });
     } catch (err) {
-      if (err instanceof NetworkError) {
-        // Backend unreachable but we hold tokens — keep the session alive
-        // locally so editing continues; AI/sync will error until it's back.
-        const user = cachedUser();
-        if (user) {
-          set({ status: "authenticated", user, offline: true });
-          return;
-        }
-      }
       clearTokens();
-      cacheUser(null);
+      clearLocalSessionData();
       set({ status: "unauthenticated", user: null });
     }
   },

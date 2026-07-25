@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, type ReactNode } from "react";
+import { usePathname } from "next/navigation";
 import Sidebar from "./Sidebar";
 import Splash from "./Splash";
 import Toast from "./Toast";
@@ -11,8 +12,12 @@ import SettingsModal from "@/features/settings/SettingsModal";
 import { useUiStore } from "@/store/uiStore";
 import { useAuthStore } from "@/store/authStore";
 import { useReportStore } from "@/store/reportStore";
+import { usePatientStore } from "@/store/patientStore";
+import { useIntegrationStore } from "@/store/integrationStore";
+import { useSubscriptionStore } from "@/store/subscriptionStore";
 
 export default function AppShell({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
   const hydrateUi = useUiStore((s) => s.hydrate);
   const mounted = useUiStore((s) => s.mounted);
   const hydrateAuth = useAuthStore((s) => s.hydrate);
@@ -32,9 +37,23 @@ export default function AppShell({ children }: { children: ReactNode }) {
     const rs = useReportStore.getState();
     rs.hydrateSettings();
     void rs.hydrateTemplates();
+    void useSubscriptionStore.getState().load();
   }, [status, userId]);
 
+  // Clear all in-memory tenant data as soon as a session ends. This protects
+  // shared workstations even before React swaps to the login screen.
+  useEffect(() => {
+    if (status !== "unauthenticated") return;
+    useReportStore.getState().resetSession();
+    usePatientStore.getState().reset();
+    useIntegrationStore.getState().reset();
+    useSubscriptionStore.getState().reset();
+  }, [status]);
+
   if (!mounted || status === "loading") return <Splash />;
+  if (status === "unauthenticated" && pathname === "/pricing") {
+    return <div className="min-h-screen" style={{ background: "var(--canvas)" }}><main>{children}</main><Toast /></div>;
+  }
   if (status === "unauthenticated") return <LoginView />;
   if (mustChangePassword) return <ChangePasswordView />;
 

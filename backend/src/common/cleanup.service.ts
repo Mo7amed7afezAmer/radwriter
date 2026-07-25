@@ -35,17 +35,21 @@ export class CleanupService implements OnModuleInit, OnModuleDestroy {
       const tokens = await this.prisma.refreshToken.deleteMany({
         where: { expiresAt: { lt: new Date() } },
       });
+      const reservations = await this.prisma.reportUsageEvent.deleteMany({
+        where: { status: "RESERVED", reservationExpiresAt: { lt: new Date() } },
+      });
       const drafts = await this.prisma.report.deleteMany({
         where: {
           status: "DRAFT",
           updatedAt: { lt: new Date(Date.now() - EMPTY_DRAFT_MAX_AGE_MS) },
           items: { none: {} },
           versions: { none: {} },
+          usageEvents: { none: {} },
         },
       });
-      if (tokens.count || drafts.count) {
+      if (tokens.count || reservations.count || drafts.count) {
         this.logger.log(
-          `cleanup: removed ${tokens.count} expired tokens, ${drafts.count} empty stale drafts`
+          `cleanup: removed ${tokens.count} expired tokens, ${reservations.count} usage reservations, ${drafts.count} empty stale drafts`
         );
       }
     } catch (err) {

@@ -6,6 +6,7 @@
 // ============================================================
 
 import type { BulletShape, ListStyle } from "@/lib/bullets";
+import type { JSONContent } from "@tiptap/core";
 export type { BulletShape, ListStyle };
 
 export type SectionKind = "prose" | "findings";
@@ -38,6 +39,22 @@ export interface Template {
   name: string;
   modality: string;
   bodyPart: string;
+  description?: string;
+  version?: number;
+  // Canonical lossless editor document. `sections` remains a derived routing
+  // projection for dictation and backwards compatibility.
+  document?: JSONContent;
+  editorSettings?: Pick<
+    ReportSettings,
+    | "fontFamily"
+    | "fontSize"
+    | "lineSpacing"
+    | "defaultItalic"
+    | "organBullet"
+    | "findingBullet"
+    | "subpointBullet"
+    | "listPreset"
+  >;
   sections: TemplateSection[]; // ORDER = display order; any count ≥ 1
   updatedAt?: string;
   slug?: string; // stable seed identifier for global starter templates
@@ -56,6 +73,13 @@ export interface FindingItem {
   text: string; // RICH html
   impression?: string;
   score?: string;
+  // true when this item's text came from a dictation insert (structuring
+  // pipeline) — rendered with the "inserted" highlight in the editor
+  inserted?: boolean;
+  // subpoints only: 0-based indent depth (Word's multilevel list). Absent /
+  // 0 = the first sub-level, which is what every pre-existing report has, so
+  // old data loads unchanged.
+  level?: number;
 }
 
 export interface Finding {
@@ -89,6 +113,8 @@ export interface ReportSettings {
   lineSpacing: number;
   showSeparators: boolean;
   defaultMode: DictationMode;
+  // Optional per-user guidance applied only when AI structures report text.
+  structuringInstructions?: string;
   defaultItalic: boolean;
   // bullet shapes — chosen per level (organ / finding / subpoint) in Settings
   organBullet: BulletShape;
@@ -117,6 +143,24 @@ export interface StructureResult {
   // the radiologist explicitly dictated a section heading not in the template
   // (e.g. "Comparison: …") — insertStructured creates that section
   newSection?: boolean;
+}
+
+// Complete TipTap tree sent to the document-native AI router. Only block nodes
+// have ids; text/marks remain children so the model sees the document exactly
+// as authored without relying on derived sections or organs.
+export interface DocumentTreeNode {
+  id?: string;
+  type: string;
+  text?: string;
+  marks?: string[];
+  attrs?: Record<string, unknown>;
+  children?: DocumentTreeNode[];
+}
+
+export interface DocumentEditResult {
+  targetNodeId: string;
+  operation: "replace" | "insertAfter";
+  text: string;
 }
 
 // ---- Auth / patients / integrations ------------------------

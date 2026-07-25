@@ -5,6 +5,27 @@ import * as path from "path";
 
 const prisma = new PrismaClient();
 
+async function seedPlans() {
+  const plans = [
+    { id: "plan-free", code: "FREE" as const, name: "Free", description: "For users trying RadScribe", monthlyPriceCents: 0, yearlyPriceCents: 0, defaultReportLimit: 20, isEnterprise: false },
+    { id: "plan-pro", code: "PRO" as const, name: "Pro", description: "For regular reporting workflows", monthlyPriceCents: null, yearlyPriceCents: null, defaultReportLimit: 500, isEnterprise: false },
+    { id: "plan-ultra", code: "ULTRA" as const, name: "Ultra", description: "For higher-volume reporting workflows", monthlyPriceCents: null, yearlyPriceCents: null, defaultReportLimit: 1000, isEnterprise: false },
+    { id: "plan-enterprise", code: "ENTERPRISE" as const, name: "Enterprise", description: "Custom usage and pricing", monthlyPriceCents: null, yearlyPriceCents: null, defaultReportLimit: null, isEnterprise: true },
+  ];
+  for (const plan of plans) {
+    await prisma.plan.upsert({
+      where: { code: plan.code },
+      update: {
+        name: plan.name,
+        description: plan.description,
+        defaultReportLimit: plan.defaultReportLimit,
+        isEnterprise: plan.isEnterprise,
+      },
+      create: { ...plan, currency: "USD", usageInterval: "MONTHLY", isActive: true },
+    });
+  }
+}
+
 // Shape of prisma/seed-templates.json (exported from the frontend SEED_TEMPLATES —
 // the 25 starter templates, seeded as GLOBAL templates with ownerId null).
 interface SeedFinding {
@@ -68,18 +89,30 @@ async function seedRolesAndAdmin() {
     create: { name: "RADIOLOGIST", description: "Reporting radiologist" },
   });
 
-  const adminEmail = process.env.ADMIN_EMAIL || "admin@radscribe.local";
-  const adminPassword = process.env.ADMIN_PASSWORD || "Admin123!";
+  const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD;
+  if (!adminEmail || !adminPassword) {
+    throw new Error("ADMIN_EMAIL and ADMIN_PASSWORD are required to initialize an administrator");
+  }
+  if (adminPassword.length < 10) {
+    throw new Error("ADMIN_PASSWORD must be at least 10 characters long");
+  }
   const passwordHash = await bcrypt.hash(adminPassword, 12);
+  const organizationId = `org-${adminEmail}`.replace(/[^a-z0-9-]/g, "-").slice(0, 191);
+  await prisma.organization.upsert({
+    where: { id: organizationId },
+    update: {},
+    create: { id: organizationId, name: "System administration" },
+  });
   const user = await prisma.user.upsert({
     where: { email: adminEmail },
-    update: {},
+    update: { organizationId },
     create: {
       email: adminEmail,
       name: "Dr. Admin",
       passwordHash,
-      // force a rotation when the operator didn't set an explicit password
-      mustChangePassword: !process.env.ADMIN_PASSWORD,
+      organizationId,
+      mustChangePassword: true,
     },
   });
   await prisma.userRole.upsert({
@@ -87,7 +120,37 @@ async function seedRolesAndAdmin() {
     update: {},
     create: { userId: user.id, roleId: adminRole.id },
   });
-  console.log(`Seeded admin: ${adminEmail}${process.env.ADMIN_PASSWORD ? "" : " (default password — must change on first login)"}`);
+  if (!user.usageSubscriptionId) {
+    const free = await prisma.plan.findUniqueOrThrow({ where: { code: "FREE" } });
+    const now = new Date();
+    const periodEnd = new Date(now);
+    periodEnd.setUTCMonth(periodEnd.getUTCMonth() + 1);
+    await prisma.$transaction(async (tx) => {
+      const subscription = await tx.subscription.create({
+        data: {
+          ownerUserId: user.id,
+          planId: free.id,
+          billingCycle: "NONE",
+          currentPeriodStart: now,
+          currentPeriodEnd: periodEnd,
+          usageAnchorAt: now,
+        },
+      });
+      await tx.usagePeriod.create({
+        data: {
+          subscriptionId: subscription.id,
+          periodStart: now,
+          periodEnd,
+          baseReportLimit: free.defaultReportLimit ?? 20,
+        },
+      });
+      await tx.user.update({
+        where: { id: user.id },
+        data: { usageSubscriptionId: subscription.id },
+      });
+    });
+  }
+  console.log(`Seeded administrator: ${adminEmail} (password change required on first login)`);
 }
 
 async function seedTemplates() {
@@ -135,6 +198,7 @@ async function seedTemplates() {
 }
 
 async function main() {
+  await seedPlans();
   await seedRolesAndAdmin();
   await seedTemplates();
 }

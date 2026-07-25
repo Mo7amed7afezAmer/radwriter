@@ -1,21 +1,25 @@
 // ============================================================
-// API client (§4) — apiFetch with token helpers + refresh-on-401.
-// Designed to degrade gracefully: when the backend is unreachable
-// the app keeps working locally (§13).
+// API client — short-lived access token in memory plus an HttpOnly refresh
+// cookie. Never persist credentials in browser storage.
 // ============================================================
 
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api";
 
-const ACCESS_KEY = "rs_access";
-const REFRESH_KEY = "rs_refresh";
+const LEGACY_ACCESS_KEY = "rs_access";
+const LEGACY_REFRESH_KEY = "rs_refresh";
+let accessToken: string | null = null;
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  details?: Record<string, unknown>;
+  constructor(message: string, status: number, details?: Record<string, unknown>) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = typeof details?.code === "string" ? details.code : undefined;
+    this.details = details;
   }
 }
 
@@ -29,22 +33,18 @@ export class NetworkError extends Error {
 }
 
 export function getAccessToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(ACCESS_KEY);
+  return accessToken;
 }
-export function getRefreshToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(REFRESH_KEY);
-}
-export function setTokens(access: string, refresh: string) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(ACCESS_KEY, access);
-  window.localStorage.setItem(REFRESH_KEY, refresh);
+export function setTokens(access: string) {
+  accessToken = access;
 }
 export function clearTokens() {
-  if (typeof window === "undefined") return;
-  window.localStorage.removeItem(ACCESS_KEY);
-  window.localStorage.removeItem(REFRESH_KEY);
+  accessToken = null;
+  if (typeof window !== "undefined") {
+    // Clean up credentials written by previous releases; do not write them.
+    window.localStorage.removeItem(LEGACY_ACCESS_KEY);
+    window.localStorage.removeItem(LEGACY_REFRESH_KEY);
+  }
 }
 
 interface FetchOpts extends Omit<RequestInit, "body"> {
@@ -67,6 +67,7 @@ async function rawFetch<T>(path: string, opts: FetchOpts = {}): Promise<T> {
   try {
     res = await fetch(`${API_URL}${path}`, {
       ...rest,
+      credentials: "include",
       headers: h,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
@@ -82,7 +83,11 @@ async function rawFetch<T>(path: string, opts: FetchOpts = {}): Promise<T> {
   if (!res.ok) {
     const msg =
       (data && (data.message || data.error)) || res.statusText || "Request failed";
-    throw new ApiError(Array.isArray(msg) ? msg.join(", ") : String(msg), res.status);
+    throw new ApiError(
+      Array.isArray(msg) ? msg.join(", ") : String(msg),
+      res.status,
+      data && typeof data === "object" ? data : undefined
+    );
   }
   return data as T;
 }
@@ -100,22 +105,15 @@ let refreshing: Promise<boolean> | null = null;
 export async function tryRefresh(): Promise<boolean> {
   if (refreshing) return refreshing;
   refreshing = (async () => {
-    const refreshToken = getRefreshToken();
-    if (!refreshToken) return false;
     try {
-      const data = await rawFetch<{ accessToken: string; refreshToken: string }>(
+      const data = await rawFetch<{ accessToken: string }>(
         "/auth/refresh",
-        { method: "POST", auth: false, body: { refreshToken } }
+        { method: "POST", auth: false, body: {} }
       );
-      setTokens(data.accessToken, data.refreshToken);
+      setTokens(data.accessToken);
       return true;
     } catch (err) {
-      if (err instanceof NetworkError) return false; // offline ≠ invalid session
-      // Refresh tokens rotate atomically server-side: when two tabs race, one
-      // loses. If the stored token changed while we were refreshing, the other
-      // tab already rotated it — adopt that session instead of logging out.
-      const current = getRefreshToken();
-      if (current && current !== refreshToken) return true;
+      if (err instanceof NetworkError) return false;
       clearTokens();
       return false;
     } finally {

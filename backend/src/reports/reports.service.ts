@@ -6,12 +6,12 @@ import {
 } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { AuditService } from "../common/audit.service";
+import { JwtUser } from "../common/decorators";
 import {
   CreateReportDto,
   UpdateReportDto,
-  SetSectionsDto,
-  SetItemsDto,
   SetContentDto,
+  SignReportDto,
 } from "./dto";
 
 const LIST_PAGE_DEFAULT = 20;
@@ -35,20 +35,36 @@ const LIST_ITEM_SELECT = {
 export class ReportsService {
   constructor(private prisma: PrismaService, private audit: AuditService) {}
 
-  // A report may only ever link to a patient the caller owns.
-  private async assertPatientOwned(ownerId: string, patientId: string) {
+  // A report may only link to a patient in the caller's tenant.
+  private async assertPatientAccessible(user: JwtUser, patientId: string) {
     const patient = await this.prisma.patient.findFirst({
-      where: { id: patientId, ownerId },
+      where: { id: patientId, organizationId: user.organizationId },
       select: { id: true },
     });
     if (!patient) throw new BadRequestException("Unknown patient");
   }
 
-  async create(ownerId: string, dto: CreateReportDto) {
-    if (dto.patientId) await this.assertPatientOwned(ownerId, dto.patientId);
+  private async assertTemplateVisible(user: JwtUser, templateId: string) {
+    const template = await this.prisma.template.findFirst({
+      where: {
+        id: templateId,
+        OR: [
+          { ownerId: null, organizationId: null },
+          { ownerId: user.id, organizationId: user.organizationId },
+        ],
+      },
+      select: { id: true },
+    });
+    if (!template) throw new BadRequestException("Unknown template");
+  }
+
+  async create(user: JwtUser, dto: CreateReportDto) {
+    if (dto.patientId) await this.assertPatientAccessible(user, dto.patientId);
+    if (dto.templateId) await this.assertTemplateVisible(user, dto.templateId);
     const report = await this.prisma.report.create({
       data: {
-        ownerId,
+        ownerId: user.id,
+        organizationId: user.organizationId,
         studyDescription: dto.studyDescription,
         modality: dto.modality,
         bodyPart: dto.bodyPart,
@@ -57,12 +73,13 @@ export class ReportsService {
         templateId: dto.templateId || null,
       },
     });
-    return { id: report.id };
+    this.audit.log(user.id, "create", "report", { reportId: report.id });
+    return { id: report.id, revision: report.revision };
   }
 
-  async update(ownerId: string, id: string, dto: UpdateReportDto) {
-    await this.ensureEditable(ownerId, id);
-    if (dto.patientId) await this.assertPatientOwned(ownerId, dto.patientId);
+  async update(user: JwtUser, id: string, dto: UpdateReportDto) {
+    await this.ensureEditable(user, id);
+    if (dto.patientId) await this.assertPatientAccessible(user, dto.patientId);
     await this.prisma.report.update({
       where: { id },
       data: {
@@ -73,99 +90,114 @@ export class ReportsService {
     return { id };
   }
 
-  private sectionsCreateMany(id: string, dto: SetSectionsDto) {
-    return this.prisma.reportSection.createMany({
-      data: dto.sections.map((s) => ({
-        reportId: id,
-        sectionId: s.sectionId,
-        name: s.name,
-        kind: s.kind === "FINDINGS" ? ("FINDINGS" as const) : ("PROSE" as const),
-        grouped: !!s.grouped,
-        orderIndex: s.orderIndex,
-        html: s.html ?? "",
-      })),
-    });
-  }
-
-  private itemsCreateMany(id: string, dto: SetItemsDto) {
-    return this.prisma.reportItem.createMany({
-      data: dto.items.map((it) => ({
-        reportId: id,
-        sectionId: it.sectionId,
-        region: it.region,
-        text: it.text,
-        impressionLine: it.impressionLine ?? "",
-        abnormal: !!it.abnormal,
-        score: it.score || null,
-        images: (it.images as any) ?? undefined,
-        subpoints: (it.subpoints as any) ?? undefined,
-        orderIndex: it.orderIndex,
-      })),
-    });
-  }
-
-  async setSections(ownerId: string, id: string, dto: SetSectionsDto) {
-    await this.ensureEditable(ownerId, id);
-    await this.prisma.$transaction([
-      this.prisma.reportSection.deleteMany({ where: { reportId: id } }),
-      this.sectionsCreateMany(id, dto),
-    ]);
-    return { ok: true };
-  }
-
-  async setItems(ownerId: string, id: string, dto: SetItemsDto) {
-    await this.ensureEditable(ownerId, id);
-    await this.prisma.$transaction([
-      this.prisma.reportItem.deleteMany({ where: { reportId: id } }),
-      this.itemsCreateMany(id, dto),
-    ]);
-    return { ok: true };
-  }
-
   // Autosave path: clinicalInfo + sections + items replaced atomically. A save
   // either fully lands or doesn't — no interleaving of two in-flight saves.
-  async setContent(ownerId: string, id: string, dto: SetContentDto) {
-    await this.ensureEditable(ownerId, id);
-    await this.prisma.$transaction([
-      ...(dto.clinicalInfo !== undefined
-        ? [this.prisma.report.update({ where: { id }, data: { clinicalInfo: dto.clinicalInfo } })]
-        : []),
-      this.prisma.reportSection.deleteMany({ where: { reportId: id } }),
-      this.sectionsCreateMany(id, { sections: dto.sections }),
-      this.prisma.reportItem.deleteMany({ where: { reportId: id } }),
-      this.itemsCreateMany(id, { items: dto.items }),
-    ]);
-    return { ok: true };
+  async setContent(user: JwtUser, id: string, dto: SetContentDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.report.updateMany({
+        where: {
+          id,
+          ownerId: user.id,
+          organizationId: user.organizationId,
+          status: { not: "FINAL" },
+          revision: dto.expectedRevision,
+        },
+        data: {
+          ...(dto.clinicalInfo !== undefined ? { clinicalInfo: dto.clinicalInfo } : {}),
+          revision: { increment: 1 },
+        },
+      });
+      if (updated.count === 0) {
+        const current = await tx.report.findFirst({
+          where: { id, ownerId: user.id, organizationId: user.organizationId },
+          select: { status: true, revision: true },
+        });
+        if (!current) throw new NotFoundException("Report not found");
+        if (current.status === "FINAL")
+          throw new ConflictException("Report is signed and can no longer be edited");
+        throw new ConflictException(`Report has changed; reload revision ${current.revision}`);
+      }
+      await tx.reportSection.deleteMany({ where: { reportId: id } });
+      if (dto.sections.length) {
+        await tx.reportSection.createMany({
+          data: dto.sections.map((s) => ({
+            reportId: id,
+            sectionId: s.sectionId,
+            name: s.name,
+            kind: s.kind,
+            grouped: !!s.grouped,
+            orderIndex: s.orderIndex,
+            html: s.html ?? "",
+          })),
+        });
+      }
+      await tx.reportItem.deleteMany({ where: { reportId: id } });
+      if (dto.items.length) {
+        await tx.reportItem.createMany({
+          data: dto.items.map((it) => ({
+            reportId: id,
+            sectionId: it.sectionId,
+            region: it.region,
+            text: it.text,
+            impressionLine: it.impressionLine ?? "",
+            abnormal: !!it.abnormal,
+            score: it.score || null,
+            images: (it.images as any) ?? undefined,
+            subpoints: (it.subpoints as any) ?? undefined,
+            orderIndex: it.orderIndex,
+          })),
+        });
+      }
+      return { ok: true, revision: dto.expectedRevision + 1 };
+    });
   }
 
-  async sign(ownerId: string, id: string) {
-    const current = await this.ensureOwned(ownerId, id);
+  async sign(user: JwtUser, id: string, dto: SignReportDto) {
+    const current = await this.ensureOwned(user, id);
     // A FINAL report is immutable — re-signing must not spawn duplicate FINAL
     // versions. Corrections go through a new report / explicit addendum flow.
     if (current.status === "FINAL")
       throw new ConflictException("Report is already signed");
-    const report = await this.prisma.report.findUnique({
-      where: { id },
+    if (!current.patientId)
+      throw new BadRequestException("Select a patient before signing a report");
+    const report = await this.prisma.report.findFirst({
+      where: { id, ownerId: user.id, organizationId: user.organizationId },
       include: { sections: true, items: true },
     });
-    // Guarded update: if a concurrent sign won the race, change nothing.
-    const [, updated] = await this.prisma.$transaction([
-      this.prisma.reportVersion.create({
-        data: { reportId: id, status: "FINAL", snapshot: report as any },
-      }),
-      this.prisma.report.updateMany({
-        where: { id, status: { not: "FINAL" } },
-        data: { status: "FINAL" },
-      }),
-    ]);
-    if (updated.count === 0) throw new ConflictException("Report is already signed");
-    this.audit.log(ownerId, "sign", "report", { reportId: id });
-    return { ok: true };
+    const hasContent =
+      !!report &&
+      (report.items.some((item) => item.text.replace(/<[^>]*>/g, "").trim()) ||
+        report.sections.some((section) => section.html?.replace(/<[^>]*>/g, "").trim()));
+    if (!hasContent) throw new BadRequestException("A report must contain findings before signing");
+    const result = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.report.updateMany({
+        where: {
+          id,
+          ownerId: user.id,
+          organizationId: user.organizationId,
+          status: { not: "FINAL" },
+          revision: dto.expectedRevision,
+        },
+        data: { status: "FINAL", revision: { increment: 1 } },
+      });
+      if (updated.count === 0) throw new ConflictException("Report changed before signing; reload it first");
+      await tx.reportVersion.create({
+        data: {
+          reportId: id,
+          status: "FINAL",
+          signedById: user.id,
+          snapshot: { ...report, status: "FINAL", revision: dto.expectedRevision + 1 } as any,
+        },
+      });
+      return { ok: true, revision: dto.expectedRevision + 1 };
+    });
+    this.audit.log(user.id, "sign", "report", { reportId: id, revision: result.revision });
+    return result;
   }
 
-  async get(ownerId: string, id: string) {
+  async get(user: JwtUser, id: string) {
     const report = await this.prisma.report.findFirst({
-      where: { id, ownerId },
+      where: { id, ownerId: user.id, organizationId: user.organizationId },
       include: {
         sections: { orderBy: { orderIndex: "asc" } },
         items: { orderBy: { orderIndex: "asc" } },
@@ -178,10 +210,10 @@ export class ReportsService {
 
   // Cursor-paginated, slim (no base64 images). Fetch a single report for the
   // full payload.
-  async list(ownerId: string, opts: { take?: number; cursor?: string } = {}) {
+  async list(user: JwtUser, opts: { take?: number; cursor?: string } = {}) {
     const take = Math.min(Math.max(opts.take ?? LIST_PAGE_DEFAULT, 1), LIST_PAGE_MAX);
     const reports = await this.prisma.report.findMany({
-      where: { ownerId },
+      where: { ownerId: user.id, organizationId: user.organizationId },
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       take: take + 1, // one extra row tells us whether a next page exists
       ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
@@ -196,16 +228,18 @@ export class ReportsService {
     return { reports: page, nextCursor: hasMore ? page[page.length - 1].id : null };
   }
 
-  private async ensureOwned(ownerId: string, id: string) {
-    const r = await this.prisma.report.findFirst({ where: { id, ownerId } });
+  private async ensureOwned(user: JwtUser, id: string) {
+    const r = await this.prisma.report.findFirst({
+      where: { id, ownerId: user.id, organizationId: user.organizationId },
+    });
     if (!r) throw new NotFoundException("Report not found");
     return r;
   }
 
   // A signed (FINAL) report is immutable — content changes need an addendum /
   // a new report, so autosave can never silently rewrite the legal record.
-  private async ensureEditable(ownerId: string, id: string) {
-    const r = await this.ensureOwned(ownerId, id);
+  private async ensureEditable(user: JwtUser, id: string) {
+    const r = await this.ensureOwned(user, id);
     if (r.status === "FINAL")
       throw new ConflictException("Report is signed and can no longer be edited");
     return r;

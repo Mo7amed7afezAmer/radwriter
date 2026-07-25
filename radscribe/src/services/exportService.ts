@@ -2,16 +2,17 @@ import type { ReportSection, Patient, ReportSettings } from "@/types";
 import { reportToHtml, reportToPlainText } from "@/lib/report-format";
 
 // exportService (§10). Copy → clipboard (rich + plain); Extract → .doc download.
-// Both render through report-format, which mirrors the editor exactly, so the
-// extracted report matches what's on screen (incl. the chosen bullet shapes).
+// Rich copy and .doc export receive the live TipTap HTML so block order, nested
+// lists, headings, alignment and inline formatting match the editor exactly.
 export const exportService = {
   async copyToClipboard(
     title: string,
     sections: ReportSection[],
     patient: Patient | null | undefined,
-    settings: ReportSettings
+    settings: ReportSettings,
+    documentHtml?: string
   ): Promise<void> {
-    const html = reportToHtml(title, sections, patient, settings);
+    const html = reportToHtml(title, sections, patient, settings, documentHtml);
     const text = reportToPlainText(title, sections, patient, settings);
     try {
       if (navigator.clipboard && "write" in navigator.clipboard) {
@@ -32,9 +33,10 @@ export const exportService = {
     title: string,
     sections: ReportSection[],
     patient: Patient | null | undefined,
-    settings: ReportSettings
+    settings: ReportSettings,
+    documentHtml?: string
   ): void {
-    const html = reportToHtml(title, sections, patient, settings);
+    const html = reportToHtml(title, sections, patient, settings, documentHtml);
     const blob = new Blob([html], { type: "application/msword" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
